@@ -128,10 +128,13 @@ function getBabyCurrentAgeProfile() {
   const totalWeeks = Math.floor(totalDays / 7);
   const remainingDays = totalDays % 7;
   
-  // Tính số tháng xấp xỉ
+  // Tính số tháng và số ngày lẻ trong tháng chuẩn xác
   let months = (now.getFullYear() - birthDate.getFullYear()) * 12 + (now.getMonth() - birthDate.getMonth());
-  if (now.getDate() < birthDate.getDate()) {
+  let daysInMonth = now.getDate() - birthDate.getDate();
+  if (daysInMonth < 0) {
     months = Math.max(0, months - 1);
+    const prevMonthDays = new Date(now.getFullYear(), now.getMonth(), 0).getDate();
+    daysInMonth = prevMonthDays - birthDate.getDate() + now.getDate();
   }
 
   // Xác định giai đoạn Wonder Week (tuần khủng hoảng phát triển trí não)
@@ -165,8 +168,9 @@ function getBabyCurrentAgeProfile() {
     totalWeeks,
     remainingDays,
     monthsApprox: months,
+    daysInMonth,
     wonderWeekInfo,
-    summaryText: `Hôm nay là ngày ${todayStr}. Sếp Mỡ sinh ngày 13/07/2026 ➔ Hiện tại chính xác là ${totalDays} ngày tuổi (${totalWeeks} tuần ${remainingDays} ngày, khoảng ${months} tháng tuổi). Giai đoạn phát triển: ${wonderWeekInfo}`
+    summaryText: `Hôm nay là ngày ${todayStr}. Sếp Mỡ sinh ngày 13/07/2026 ➔ Hiện tại chính xác là ${totalDays} ngày tuổi (${totalWeeks} tuần ${remainingDays} ngày, tức ${months} tháng ${daysInMonth} ngày tuổi). Giai đoạn phát triển: ${wonderWeekInfo}`
   };
 }
 
