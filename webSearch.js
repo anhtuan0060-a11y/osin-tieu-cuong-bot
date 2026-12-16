@@ -53,8 +53,58 @@ function formatExchangeRate(rateInfo) {
          `===================================================================\n`;
 }
 
-// Bóc tách nội dung trực tiếp từ 1 trang web (Con Cưng, KidsPlaza, Shopee, Bibomart...)
-async function fetchUrlContent(url) {
+// ===== ĐỌC NỘI DUNG BÀI VIẾT (không chỉ tiêu đề/giá) =====
+function decodeEntities(s) {
+  return s
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+}
+
+// Bóc các đoạn văn, tiêu đề, gạch đầu dòng, ô bảng của phần nội dung chính
+function extractMainText(html) {
+  let h = html.replace(/<(script|style|noscript|svg|header|footer|nav|aside|form|iframe)\b[\s\S]*?<\/\1>/gi, ' ');
+  const main = h.match(/<article\b[\s\S]*<\/article>/i) || h.match(/<main\b[\s\S]*<\/main>/i);
+  if (main) h = main[0];
+  const parts = [];
+  const seen = new Set();
+  const re = /<(h[1-4]|p|li|td|th)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  let m;
+  while ((m = re.exec(h))) {
+    const isHeading = /^h/i.test(m[1]);
+    const t = decodeEntities(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (!t || seen.has(t)) continue;
+    if (isHeading ? t.length < 4 : t.length < 25) continue;
+    seen.add(t);
+    parts.push(isHeading ? `■ ${t}` : t);
+  }
+  return parts;
+}
+
+// Chọn các đoạn liên quan nhất tới câu hỏi, giữ nguyên thứ tự trong bài, tối đa maxChars ký tự
+function selectRelevant(parts, focus, maxChars = 3000) {
+  const full = parts.join('\n');
+  if (full.length <= maxChars) return full;
+  const words = (focus || '').toLowerCase().split(/[\s,.;:!?()"'\/]+/).filter(w => w.length >= 2);
+  if (words.length === 0) return full.slice(0, maxChars);
+  const scored = parts.map((p, i) => {
+    const low = p.toLowerCase();
+    return { i, p, score: words.reduce((s, w) => s + (low.includes(w) ? 1 : 0), 0) };
+  });
+  const picked = [];
+  let total = 0;
+  for (const s of [...scored].sort((a, b) => b.score - a.score || a.i - b.i)) {
+    if (s.score === 0 || total + s.p.length > maxChars) continue;
+    picked.push(s);
+    total += s.p.length + 1;
+  }
+  return picked.sort((a, b) => a.i - b.i).map(s => s.p).join('\n') || full.slice(0, maxChars);
+}
+
+// Bóc tách nội dung trực tiếp từ 1 trang web (Con Cưng, KidsPlaza, Shopee, Bibomart, trang y khoa...)
+// focus: câu hỏi / từ khóa để chọn đúng đoạn liên quan trong bài dài
+async function fetchUrlContent(url, focus = '', maxChars = 3000) {
   try {
     const res = await fetch(url, {
       headers: {
@@ -67,6 +117,10 @@ async function fetchUrlContent(url) {
 
     if (!res.ok) {
       return { url, error: `HTTP ${res.status}` };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!/html|xml|text\/plain/i.test(contentType)) {
+      return { url, error: `Không đọc được định dạng ${contentType || 'không rõ'} (ví dụ PDF)` };
     }
 
     const html = await res.text();
@@ -116,7 +170,8 @@ async function fetchUrlContent(url) {
       url,
       title: title || 'Trang web sản phẩm',
       price: foundPrice || 'Không quét được con số giá công khai (có thể web yêu cầu chọn khu vực/đăng nhập)',
-      description: description || ''
+      description: decodeEntities(description || ''),
+      content: selectRelevant(extractMainText(html), focus || title, maxChars)
     };
   } catch (err) {
     return { url, error: err.message };
@@ -155,11 +210,14 @@ async function searchWeb(query) {
     const html = await res.text();
     const results = [];
     const blocks = html.split('<div class="result results_links');
+    if (blocks.length <= 1 && /anomaly|captcha|challenge/i.test(html)) {
+      console.warn('⚠️ DuckDuckGo đang chặn tạm (gọi quá dày), lượt tìm này không có kết quả.');
+    }
 
-    for (let i = 1; i < Math.min(blocks.length, 6); i++) {
+    for (let i = 1; i < Math.min(blocks.length, 9); i++) {
       const b = blocks[i];
       const urlM = b.match(/href="\/\/duckduckgo\.com\/l\/\?uddg=([^"&]+)/);
-      const titleM = b.match(/<a class="result__snippet"[^>]*>([\s\S]*?)<\/a>/) || b.match(/<a class="result__url"[^>]*>([\s\S]*?)<\/a>/);
+      const titleM = b.match(/<a[^>]*class="result__a"[^>]*>([\s\S]*?)<\/a>/) || b.match(/<a class="result__url"[^>]*>([\s\S]*?)<\/a>/);
       const snipM = b.match(/<a class="result__snippet"[^>]*>([\s\S]*?)<\/a>/);
 
       let realUrl = '';
@@ -171,8 +229,8 @@ async function searchWeb(query) {
         }
       }
 
-      const snippet = snipM ? snipM[1].replace(/<[^>]+>/g, '').trim() : '';
-      const title = titleM ? titleM[1].replace(/<[^>]+>/g, '').trim() : 'Nguồn tham khảo';
+      const snippet = snipM ? decodeEntities(snipM[1].replace(/<[^>]+>/g, '')).trim() : '';
+      const title = titleM ? decodeEntities(titleM[1].replace(/<[^>]+>/g, '')).trim() : 'Nguồn tham khảo';
 
       if (realUrl && snippet) {
         results.push({
@@ -201,7 +259,106 @@ function formatSearchResults(results) {
   return text;
 }
 
+// ===== TRA CỨU NGUỒN Y KHOA UY TÍN =====
+// Chỉ chấp nhận các tổ chức y tế, bệnh viện nhi và cơ quan nhà nước có uy tín
+const TRUSTED_SOURCES = [
+  ['who.int', 'Tổ chức Y tế Thế giới (WHO)'],
+  ['healthychildren.org', 'Viện Hàn lâm Nhi khoa Hoa Kỳ (AAP)'],
+  ['aap.org', 'Viện Hàn lâm Nhi khoa Hoa Kỳ (AAP)'],
+  ['cdc.gov', 'Trung tâm Kiểm soát Bệnh tật Hoa Kỳ (CDC)'],
+  ['nhs.uk', 'Hệ thống Y tế Quốc gia Anh (NHS)'],
+  ['mayoclinic.org', 'Mayo Clinic'],
+  ['kidshealth.org', 'KidsHealth (Nemours)'],
+  ['medlineplus.gov', 'MedlinePlus (Viện Y tế Quốc gia Hoa Kỳ)'],
+  ['nih.gov', 'Viện Y tế Quốc gia Hoa Kỳ (NIH)'],
+  ['unicef.org', 'UNICEF'],
+  ['rch.org.au', 'Bệnh viện Nhi Hoàng gia Melbourne'],
+  ['cps.ca', 'Hội Nhi khoa Canada'],
+  ['moh.gov.vn', 'Bộ Y tế Việt Nam'],
+  ['kcb.vn', 'Cục Quản lý Khám chữa bệnh - Bộ Y tế'],
+  ['vncdc.gov.vn', 'Viện Vệ sinh Dịch tễ Trung ương'],
+  ['nhidong.org.vn', 'Bệnh viện Nhi Đồng 1'],
+  ['benhviennhi.org.vn', 'Bệnh viện Nhi Đồng 2'],
+  ['benhviennhitrunguong.gov.vn', 'Bệnh viện Nhi Trung ương'],
+  ['vnvc.vn', 'Hệ thống tiêm chủng VNVC'],
+  ['vinmec.com', 'Bệnh viện Vinmec'],
+  ['tamanhhospital.vn', 'Bệnh viện Tâm Anh']
+];
+const VN_SITES = ['vinmec.com', 'vnvc.vn', 'nhidong.org.vn', 'tamanhhospital.vn', 'moh.gov.vn'];
+const INTL_SITES = ['healthychildren.org', 'nhs.uk', 'who.int', 'mayoclinic.org', 'cdc.gov'];
+
+function getTrustedSourceName(url) {
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return null; }
+  const hit = TRUSTED_SOURCES.find(([d]) => host === d || host.endsWith('.' + d));
+  return hit ? hit[1] : null;
+}
+
+// Tìm song song nguồn Việt Nam + quốc tế, chỉ giữ nguồn uy tín, tự đọc nội dung 3 bài đầu
+async function searchTrustedSources(query, englishQuery = '') {
+  const siteFilter = sites => sites.map(s => `site:${s}`).join(' OR ');
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // Tìm lần lượt (không dồn 3 lượt cùng lúc) để DuckDuckGo không chặn tạm vì gọi quá dày
+  let vn = await searchWeb(`${query} ${siteFilter(VN_SITES)}`);
+  let intl = await searchWeb(`${englishQuery || query} ${siteFilter(INTL_SITES)}`);
+  let plain = vn.length + intl.length < 4 ? await searchWeb(query) : [];
+  if (vn.length + intl.length + plain.length === 0) {
+    await sleep(2000);
+    vn = await searchWeb(`${query} ${siteFilter(VN_SITES)}`);
+    intl = await searchWeb(`${englishQuery || query} ${siteFilter(INTL_SITES)}`);
+  }
+
+  // Xen kẽ nguồn Việt và quốc tế để có cả hai góc nhìn
+  const merged = [];
+  for (let i = 0; i < 8; i++) [vn[i], intl[i]].forEach(r => r && merged.push(r));
+  merged.push(...plain);
+
+  const seen = new Set();
+  const trusted = [];
+  for (const r of merged) {
+    const name = getTrustedSourceName(r.url);
+    if (!name || seen.has(r.url)) continue;
+    seen.add(r.url);
+    trusted.push({ ...r, sourceName: name });
+  }
+
+  // Đọc thật nội dung 3 bài đầu đọc được (bỏ PDF, trang lỗi)
+  const readSources = [];
+  for (const r of trusted) {
+    if (readSources.length >= 3) break;
+    if (/\.pdf($|\?)/i.test(r.url)) continue;
+    const page = await fetchUrlContent(r.url, `${query} ${englishQuery}`, 2500);
+    if (page.error || !page.content || page.content.length < 200) continue;
+    readSources.push({ sourceName: r.sourceName, title: page.title || r.title, url: r.url, excerpt: page.content });
+  }
+
+  const otherResults = trusted
+    .filter(r => !readSources.some(s => s.url === r.url))
+    .slice(0, 5)
+    .map(r => ({ sourceName: r.sourceName, title: r.title, url: r.url, snippet: r.snippet }));
+
+  return { readSources, otherResults };
+}
+
+// Nhận diện câu hỏi sức khỏe / y khoa để ép bot tra nguồn chuẩn trước khi trả lời
+const MEDICAL_KEYWORDS = [
+  'sốt', 'ho ', 'ho,', 'sổ mũi', 'nghẹt mũi', 'tiêu chảy', 'táo bón', 'nôn', 'trớ', 'ọc', 'phát ban', 'mẩn', 'rôm', 'chàm',
+  'dị ứng', 'thuốc', 'liều', 'paracetamol', 'hapacol', 'efferalgan', 'ibuprofen', 'kháng sinh', 'vắc xin', 'vắc-xin', 'vaccine',
+  'vacxin', 'tiêm', 'chích ngừa', 'ăn dặm', 'dinh dưỡng', 'vitamin', 'd3', 'canxi', 'giấc ngủ', 'ngủ ngày', 'ngủ đêm', 'thức đêm',
+  'quấy khóc', 'lẫy', 'mọc răng', 'chiều cao', 'phát triển', 'bệnh', 'viêm', 'sơ cứu', 'hóc', 'nghẹn', 'co giật', 'vàng da',
+  'hăm', 'trào ngược', 'đờm', 'khò khè', 'triệu chứng', 'bác sĩ', 'đi khám', 'nhiệt độ', 'mất nước', 'phân ', 'đi ngoài', 'ị '
+];
+const SHOPPING_KEYWORDS = ['giá', 'mua', 'link', 'shopee', 'lazada', 'tiki', 'bao nhiêu tiền', 'khuyến mãi'];
+function isMedicalQuestion(text = '') {
+  const low = ` ${String(text).toLowerCase()} `;
+  if (SHOPPING_KEYWORDS.some(k => low.includes(k))) return false;
+  return MEDICAL_KEYWORDS.some(k => low.includes(k));
+}
+
 module.exports = {
+  isMedicalQuestion,
+  searchTrustedSources,
+  getTrustedSourceName,
   extractUrls,
   getLiveExchangeRate,
   formatExchangeRate,

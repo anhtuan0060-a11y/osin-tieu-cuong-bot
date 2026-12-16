@@ -31,7 +31,7 @@ const agentToolDeclarations = [
   },
   {
     name: 'searchInternet',
-    description: 'Tìm kiếm thời gian thực trên Internet/Google: Bảng giá thị trường, link mua hàng chính hãng (Shopee, Con Cưng, KidsPlaza...), kiểm tra mã sản phẩm từ hình ảnh hoặc tên gọi (bình đun nước, máy tiệt trùng, xe đẩy, bỉm sữa...), bảng thành phần dinh dưỡng (Nutrition Facts) và kiến thức y khoa. BẮT BUỘC gọi tool này khi: (1) người dùng hỏi giá, hỏi mua ở đâu, xin link mua hàng; (2) người dùng hỏi có nên mua hay không, có bị đắt/phí hay không; (3) người dùng gửi ảnh sản phẩm cần kiểm tra giá hoặc tính năng; (4) so sánh sản phẩm hoặc cần số liệu thực tế ngoài đời.',
+    description: 'Tìm kiếm thời gian thực trên Internet/Google: Bảng giá thị trường, link mua hàng chính hãng (Shopee, Con Cưng, KidsPlaza...), kiểm tra mã sản phẩm từ hình ảnh hoặc tên gọi (bình đun nước, máy tiệt trùng, xe đẩy, bỉm sữa...), bảng thành phần dinh dưỡng (Nutrition Facts), tin tức đời sống. Câu hỏi sức khỏe, y khoa thì dùng searchMedicalSources. BẮT BUỘC gọi tool này khi: (1) người dùng hỏi giá, hỏi mua ở đâu, xin link mua hàng; (2) người dùng hỏi có nên mua hay không, có bị đắt/phí hay không; (3) người dùng gửi ảnh sản phẩm cần kiểm tra giá hoặc tính năng; (4) so sánh sản phẩm hoặc cần số liệu thực tế ngoài đời.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -44,14 +44,36 @@ const agentToolDeclarations = [
     }
   },
   {
+    name: 'searchMedicalSources',
+    description: 'Tra cứu tài liệu y khoa CHUẨN từ nguồn uy tín (WHO, Viện Hàn lâm Nhi khoa Hoa Kỳ AAP, CDC, NHS Anh, Mayo Clinic, Bộ Y tế, BV Nhi Đồng 1, Nhi Đồng 2, Nhi Trung ương, Vinmec, Tâm Anh, VNVC...). Tool tự đọc nội dung thật của 3 bài viết phù hợp nhất và trả về đoạn trích kèm link. BẮT BUỘC gọi tool này (thay vì searchInternet) cho MỌI câu hỏi về sức khỏe, triệu chứng, bệnh, thuốc và liều thuốc, vắc-xin và lịch tiêm, dinh dưỡng theo tuổi, ăn dặm, giấc ngủ, mốc phát triển, sơ cứu.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Câu tìm kiếm tiếng Việt ngắn gọn, đúng thuật ngữ y khoa (ví dụ: "trẻ 5 tháng sốt khi nào cần đi khám", "liều paracetamol cho trẻ theo cân nặng")'
+        },
+        englishQuery: {
+          type: Type.STRING,
+          description: 'Cùng nội dung bằng tiếng Anh để tra nguồn quốc tế (ví dụ: "fever in 5 month old baby when to see doctor", "paracetamol dose children by weight")'
+        }
+      },
+      required: ['query', 'englishQuery']
+    }
+  },
+  {
     name: 'fetchWebPage',
-    description: 'Đọc nội dung và giá sản phẩm trực tiếp từ một đường link cụ thể (như concung.com, shopee.vn, kidsplaza.vn...). Bắt buộc gọi khi người dùng gửi một đường link web hoặc khi muốn xem chi tiết giá từ link tìm được.',
+    description: 'Đọc NỘI DUNG THẬT của một trang web (bài viết, tài liệu, trang sản phẩm có giá) từ một đường link cụ thể. Bắt buộc gọi khi người dùng gửi một đường link, khi cần đọc kỹ một kết quả tìm kiếm trước khi trích dẫn, hoặc khi muốn xem chi tiết giá từ link tìm được.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         url: {
           type: Type.STRING,
-          description: 'Đường link web cần bóc tách dữ liệu'
+          description: 'Đường link web cần đọc'
+        },
+        focus: {
+          type: Type.STRING,
+          description: 'Câu hỏi hoặc từ khóa cần tìm trong trang, để lấy đúng đoạn liên quan trong bài dài'
         }
       },
       required: ['url']
@@ -142,14 +164,33 @@ async function executeToolCall(toolName, args, telegramContext = null) {
         return { status: 'empty', message: 'Không tìm thấy kết quả nào phù hợp trên Internet.' };
       }
 
+      case 'searchMedicalSources': {
+        const { readSources, otherResults } = await webTools.searchTrustedSources(args.query || '', args.englishQuery || '');
+        console.log(`📚 [Medical Sources] Đã đọc ${readSources.length} tài liệu: ${readSources.map(s => s.sourceName).join(', ') || 'không có'}; gợi ý thêm ${otherResults.length}.`);
+        if (readSources.length === 0 && otherResults.length === 0) {
+          return {
+            status: 'empty',
+            instruction: 'Không tìm thấy tài liệu từ nguồn y khoa uy tín. Phải nói thật với Ba Mẹ là chưa tra được nguồn chuẩn, chỉ đưa lời khuyên an toàn chung đã được công nhận rộng rãi và khuyên hỏi bác sĩ nhi. CẤM bịa số liệu, CẤM bịa tên tổ chức hay nghiên cứu.'
+          };
+        }
+        return {
+          status: 'success',
+          readSources,
+          otherResults,
+          instruction: 'Chỉ trả lời dựa trên nội dung trong readSources (đã đọc thật). Cuối câu trả lời ghi mục "📚 Nguồn:" liệt kê dạng [Tên tổ chức](url) đúng những nguồn đã dùng. Nếu các nguồn nói khác nhau, nêu rõ sự khác biệt. Chi tiết nào không có trong nguồn thì nói rõ là không có, không tự thêm. otherResults chỉ là gợi ý chưa đọc, muốn trích dẫn thì gọi fetchWebPage đọc trước.'
+        };
+      }
+
       case 'fetchWebPage': {
-        const pageData = await webTools.fetchUrlContent(args.url);
+        const pageData = await webTools.fetchUrlContent(args.url, args.focus || '', 4000);
         if (pageData && !pageData.error) {
           return {
             status: 'success',
             title: pageData.title,
             listedPrice: pageData.price,
             description: pageData.description,
+            content: pageData.content,
+            trustedSource: webTools.getTrustedSourceName(pageData.url) || 'Không nằm trong danh sách nguồn y khoa uy tín',
             url: pageData.url
           };
         }
@@ -313,14 +354,14 @@ function getOrCreateChatSession(sessionKey, displayName, forceReset = false) {
 }
 
 // Hàm gửi tin nhắn có cơ chế tự động thử lại khi gặp 429 (Rate Limit), 503 (Server Quá Tải) hoặc Socket Timeout
-async function sendChatMessageWithRetry(targetChat, messagePayload, maxRetries = 3) {
+async function sendChatMessageWithRetry(targetChat, messagePayload, maxRetries = 3, extraConfig = {}) {
   let attempt = 0;
   while (attempt <= maxRetries) {
     try {
       // Truyền lại toàn bộ cấu hình phiên (system prompt, tools) kèm tín hiệu hủy khi quá thời gian
       return await targetChat.sendMessage({
         message: messagePayload,
-        config: { ...targetChat.config, abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }
+        config: { ...targetChat.config, ...extraConfig, abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }
       });
     } catch (err) {
       attempt++;
@@ -367,6 +408,13 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
 
   // Thử lần lượt từng mô hình trong MODEL_CHAIN, luôn bắt đầu lại từ mô hình chính.
   // Khi chuyển mô hình thì mang theo nguyên lịch sử hội thoại để bot không bị "mất trí nhớ".
+  // Câu hỏi sức khỏe (không kèm ảnh): ép lượt đầu BẮT BUỘC gọi searchMedicalSources để có tài liệu chuẩn, chống "chém gió"
+  const forceMedicalLookup = !imageBase64 && webTools.isMedicalQuestion(userPrompt);
+  const firstTurnConfig = forceMedicalLookup
+    ? { toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['searchMedicalSources'] } } }
+    : {};
+  if (forceMedicalLookup) console.log('🩺 [Medical Gate] Câu hỏi sức khỏe: bắt buộc tra nguồn y khoa uy tín trước khi trả lời.');
+
   let currentResponse;
   for (let i = 0; i < MODEL_CHAIN.length; i++) {
     const modelName = MODEL_CHAIN[i];
@@ -377,7 +425,7 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
       : ai.chats.create({ model: modelName, history: prevChat.getHistory(true), config: prevChat.config });
     try {
       // Mô hình chưa phải cuối chuỗi: lỗi là chuyển ngay, không chờ thử lại
-      currentResponse = await sendChatMessageWithRetry(targetChat, initialMessage, isLast ? 2 : 0);
+      currentResponse = await sendChatMessageWithRetry(targetChat, initialMessage, isLast ? 2 : 0, firstTurnConfig);
       activeSessions.set(sessionKey, targetChat);
       if (i > 0) console.log(`🔀 [Model Chain] Đã trả lời bằng mô hình dự phòng: ${modelName}`);
       break;
@@ -389,6 +437,9 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
 
   // Vòng lặp giải quyết Tool Calls (tối đa 5 vòng để tránh lặp vô tận)
   let loopCount = 0;
+  const consultedSources = [];
+  // Link hợp lệ = link người dùng gửi + link công cụ trả về
+  const knownUrls = new Set(webTools.extractUrls(userPrompt));
   const activeChat = activeSessions.get(sessionKey);
 
   while (currentResponse.functionCalls && currentResponse.functionCalls.length > 0 && loopCount < 5) {
@@ -398,6 +449,12 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
     const functionResponses = await Promise.all(
       currentResponse.functionCalls.map(async (call) => {
         const result = await executeToolCall(call.name, call.args, telegramContext);
+        // Ghi lại mọi đường link thật mà công cụ trả về (để chặn link bịa trong câu trả lời)
+        (JSON.stringify(result || {}).match(/https?:\/\/[^\s"\\<>]+/g) || []).forEach(u => knownUrls.add(u));
+        // Ghi lại các tài liệu y khoa đã đọc thật để gắn nguồn cuối câu trả lời
+        if (call.name === 'searchMedicalSources' && Array.isArray(result.readSources)) {
+          result.readSources.forEach(s => consultedSources.push(s));
+        }
         return {
           functionResponse: {
             name: call.name,
@@ -448,6 +505,32 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
     } catch (e) {
       console.warn('⚠️ Cứu cánh thất bại:', e.message);
     }
+  }
+
+  // Bot quên ghi nguồn, hoặc ghi nguồn mơ hồ không có link: bỏ dòng nguồn mơ hồ và gắn danh sách tài liệu đã đọc thật
+  // Chặn link bịa: link Markdown không xuất phát từ người dùng hay từ công cụ thì gỡ link, chỉ giữ chữ
+  if (finalText) {
+    finalText = finalText.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (match, label, url) => {
+      if (knownUrls.has(url)) return match;
+      console.warn(`🚫 [Link Guard] Gỡ link không có trong kết quả tra cứu: ${url}`);
+      return label;
+    });
+  }
+
+  // Dòng nhãn nguồn: bắt đầu bằng (📚, *, •, -) rồi "Nguồn" / "Tài liệu tham khảo"
+  const SOURCE_LABEL = /^[\s>*_•\-📚]*(Nguồn|Tài liệu tham khảo)/i;
+  const hasLinkedSources = finalText && /^[\s>*_•\-📚]*(Nguồn|Tài liệu tham khảo)[\s\S]*https?:\/\//im.test(finalText.slice(-1500));
+  if (finalText && consultedSources.length > 0 && !hasLinkedSources) {
+    finalText = finalText
+      .split('\n')
+      .filter(line => !(SOURCE_LABEL.test(line) && !/https?:\/\//i.test(line)))
+      .join('\n')
+      .trimEnd();
+    const seenUrls = new Set();
+    const lines = consultedSources
+      .filter(s => !seenUrls.has(s.url) && seenUrls.add(s.url))
+      .map(s => `• [${s.sourceName}](${s.url})`);
+    finalText += `\n\n📚 Nguồn đã tra cứu:\n${lines.join('\n')}`;
   }
 
   const finalReply = finalText || 'Dạ Ba Mỡ ơi, Tiểu Cường đang tra cứu thông tin này nhưng mạng bên ngoài phản hồi hơi chậm, Ba Mỡ đợi em một chút rồi hỏi lại giúp em nhé! 🙏';

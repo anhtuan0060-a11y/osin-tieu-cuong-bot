@@ -13,5 +13,5 @@ config.startHealthCheckServer();
 // 2. Kích hoạt tín hiệu Keep-Alive 10 phút chống ngủ đông trên Cloud
 config.initKeepAlive();
 
-// 3. Khởi chạy Telegram Agent Bot
-startBot();
+// 3. Tải sổ tay từ GitHub Gist (nếu đã cấu hình) rồi mới khởi chạy Telegram Agent Bot
+require('./memoryStore').pullMemoriesFromCloud().finally(() => startBot());

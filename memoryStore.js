@@ -24,11 +24,83 @@ function loadMemories() {
   }
 }
 
-// Lưu danh sách kiến thức vào duy nhất 1 file memory.json ở thư mục gốc
+// ===== ĐỒNG BỘ SỔ TAY LÊN GITHUB GIST (chống mất trí nhớ khi Render khởi động lại) =====
+// Bật bằng 2 biến môi trường: GITHUB_TOKEN (quyền gist) và MEMORY_GIST_ID. Không khai báo thì chỉ lưu file cục bộ như cũ.
+const GIST_FILE = 'memory.json';
+const GITHUB_HEADERS = () => ({
+  'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`,
+  'Accept': 'application/vnd.github+json',
+  'User-Agent': 'osin-tieu-cuong-bot'
+});
+function isCloudSyncEnabled() {
+  return Boolean(process.env.GITHUB_TOKEN && process.env.MEMORY_GIST_ID);
+}
+
+// Gọi 1 lần lúc khởi động: kéo sổ tay từ Gist về; Gist còn trống thì đẩy bản cục bộ lên làm bản gốc
+async function pullMemoriesFromCloud() {
+  if (!isCloudSyncEnabled()) {
+    console.log('ℹ️ [Sổ tay] Chưa cấu hình GITHUB_TOKEN + MEMORY_GIST_ID: sổ tay chỉ lưu cục bộ, sẽ mất khi Render khởi động lại.');
+    return false;
+  }
+  try {
+    const fetch = require('node-fetch');
+    const res = await fetch(`https://api.github.com/gists/${process.env.MEMORY_GIST_ID}`, { headers: GITHUB_HEADERS(), timeout: 10000 });
+    if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`);
+    const gist = await res.json();
+    const file = gist.files && gist.files[GIST_FILE];
+    let content = file ? file.content : '';
+    if (file && file.truncated && file.raw_url) {
+      content = await (await fetch(file.raw_url, { headers: GITHUB_HEADERS(), timeout: 10000 })).text();
+    }
+    const data = content ? JSON.parse(content) : null;
+    if (Array.isArray(data) && data.length > 0) {
+      fs.writeFileSync(MEMORY_FILE, JSON.stringify(data, null, 2), 'utf8');
+      console.log(`☁️ [Sổ tay] Đã tải ${data.length} mục sổ tay từ GitHub Gist.`);
+    } else {
+      await pushMemoriesToCloud();
+      console.log('☁️ [Sổ tay] Gist còn trống, đã đẩy sổ tay cục bộ lên làm bản gốc.');
+    }
+    return true;
+  } catch (err) {
+    console.error('❌ [Sổ tay] Lỗi tải sổ tay từ GitHub Gist, tạm dùng bản cục bộ:', err.message);
+    return false;
+  }
+}
+
+async function pushMemoriesToCloud() {
+  if (!isCloudSyncEnabled()) return false;
+  try {
+    const fetch = require('node-fetch');
+    const content = fs.readFileSync(MEMORY_FILE, 'utf8');
+    const res = await fetch(`https://api.github.com/gists/${process.env.MEMORY_GIST_ID}`, {
+      method: 'PATCH',
+      headers: { ...GITHUB_HEADERS(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: { [GIST_FILE]: { content } } }),
+      timeout: 10000
+    });
+    if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`);
+    console.log('☁️ [Sổ tay] Đã sao lưu sổ tay lên GitHub Gist.');
+    return true;
+  } catch (err) {
+    console.error('❌ [Sổ tay] Lỗi sao lưu sổ tay lên GitHub Gist:', err.message);
+    return false;
+  }
+}
+
+// Gom nhiều lần ghi liên tiếp thành 1 lần đẩy lên Gist
+let cloudPushTimer = null;
+function scheduleCloudPush() {
+  if (!isCloudSyncEnabled()) return;
+  clearTimeout(cloudPushTimer);
+  cloudPushTimer = setTimeout(() => { pushMemoriesToCloud(); }, 2000);
+}
+
+// Lưu danh sách kiến thức vào duy nhất 1 file memory.json ở thư mục gốc (và sao lưu lên Gist nếu đã cấu hình)
 function saveMemories(memories) {
   try {
     const jsonStr = JSON.stringify(memories, null, 2);
     fs.writeFileSync(MEMORY_FILE, jsonStr, 'utf8');
+    scheduleCloudPush();
     return true;
   } catch (err) {
     console.error('❌ Lỗi ghi file memory.json:', err.message);
@@ -120,21 +192,23 @@ TRẢ VỀ KẾT QUẢ DUY NHẤT LÀ 1 ĐOẠN JSON (không thêm markdown ho�
 
 // Tính toán thông tin tuổi và tuần phát triển chuẩn y khoa của Sếp Mỡ theo thời gian thực
 function getBabyCurrentAgeProfile() {
-  const birthDate = new Date(2026, 6, 13); // 13/07/2026 (tháng 0-indexed: 6 = tháng 7)
-  const now = new Date();
-  
-  const diffTime = Math.max(0, now.getTime() - birthDate.getTime());
+  // Luôn tính theo ngày giờ Việt Nam (UTC+7), vì máy chủ Render chạy giờ UTC
+  const BIRTH = { y: 2026, m: 6, d: 13 }; // 13/07/2026 (tháng 0-indexed: 6 = tháng 7)
+  const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const now = { y: vnNow.getUTCFullYear(), m: vnNow.getUTCMonth(), d: vnNow.getUTCDate() };
+
+  const diffTime = Math.max(0, Date.UTC(now.y, now.m, now.d) - Date.UTC(BIRTH.y, BIRTH.m, BIRTH.d));
   const totalDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
   const totalWeeks = Math.floor(totalDays / 7);
   const remainingDays = totalDays % 7;
-  
+
   // Tính số tháng và số ngày lẻ trong tháng chuẩn xác
-  let months = (now.getFullYear() - birthDate.getFullYear()) * 12 + (now.getMonth() - birthDate.getMonth());
-  let daysInMonth = now.getDate() - birthDate.getDate();
+  let months = (now.y - BIRTH.y) * 12 + (now.m - BIRTH.m);
+  let daysInMonth = now.d - BIRTH.d;
   if (daysInMonth < 0) {
     months = Math.max(0, months - 1);
-    const prevMonthDays = new Date(now.getFullYear(), now.getMonth(), 0).getDate();
-    daysInMonth = prevMonthDays - birthDate.getDate() + now.getDate();
+    const prevMonthDays = new Date(Date.UTC(now.y, now.m, 0)).getUTCDate();
+    daysInMonth = prevMonthDays - BIRTH.d + now.d;
   }
 
   // Xác định giai đoạn Wonder Week (tuần khủng hoảng phát triển trí não)
@@ -159,7 +233,7 @@ function getBabyCurrentAgeProfile() {
     wonderWeekInfo = `Wonder Week tương ứng mốc ${totalWeeks} tuần tuổi.`;
   }
 
-  const todayStr = `${now.getDate().toString().padStart(2, '0')}/${(now.getMonth() + 1).toString().padStart(2, '0')}/${now.getFullYear()}`;
+  const todayStr = `${now.d.toString().padStart(2, '0')}/${(now.m + 1).toString().padStart(2, '0')}/${now.y}`;
 
   return {
     todayStr,
@@ -179,16 +253,19 @@ function shouldRetrievePersonalMemories(userPrompt = '') {
   if (!userPrompt || typeof userPrompt !== 'string') return false;
   const low = userPrompt.toLowerCase();
   
-  // Các từ khóa kích hoạt hồ sơ riêng của Sếp Mỡ, gia đình và sổ tay dặn dò
+  // Các từ khóa kích hoạt hồ sơ riêng của Sếp Mỡ, gia đình và sổ tay dặn dò.
+  // Chỉ giữ từ khóa CHỈ ĐÍCH DANH bé Mỡ / nhà mình. Bỏ các từ chung chung (sếp, tháng, tuần, tuổi, lịch, lưu ý...)
+  // vì chúng làm cổng mở cả với câu hỏi khách quan như "sữa nào tốt cho bé 0-6 tháng".
   const personalKeywords = [
-    'bé mỡ', 'sếp mỡ', 'boss mỡ', 'con mỡ', 'bé nhà mình', 'con nhà mình', 'con tôi', 'con em', 'con bé',
-    'ba mỡ', 'mẹ mỡ', 'hữu tài', 'yến oanh', 'nguyentai_1202', 'me_bemo', 'gia đình', 'ba mẹ', 'thành viên', 'nhà mình',
-    'sữa của mỡ', 'cữ bú', 'thói quen của mỡ', 'bệnh của mỡ', 'đổi sữa cho mỡ', 'cân nặng', 'thể trạng',
-    'sổ tay', 'dặn dò', 'lưu ý riêng', 'lưu ý', 'ghi nhớ', 'nhớ', 'quên', 'đã học', 'dạy',
-    'sếp', 'boss', 'mốc', 'tuần', 'tháng', 'tuổi', 'giai đoạn', 'wonder week', 'ww', 'ngày sinh', 'sinh ngày', 'sinh nhật', 'lịch',
+    'mỡ', 'bé nhà', 'con nhà', 'nhà mình', 'nhà em', 'con tôi', 'con tao', 'con em', 'con mình', 'bé mình',
+    'bé bị', 'con bị', 'bé đang', 'con đang', 'bé hay', 'con hay', 'bé nay', 'con nay', 'bé hôm nay', 'con hôm nay',
+    'hữu tài', 'yến oanh', 'nguyentai_1202', 'me_bemo', 'gia đình',
+    'cữ bú', 'cân nặng', 'thể trạng', 'tiêm', 'chích ngừa',
+    'sổ tay', 'dặn dò', 'lưu ý riêng', 'ghi nhớ', 'còn nhớ', 'nhớ không', 'quên', 'đã học', 'đã dạy',
+    'wonder week', 'ngày sinh', 'sinh nhật',
     'trả lời lại', 'nói lại', 'câu trên', 'câu vừa rồi', 'lại đi'
   ];
-  
+
   return personalKeywords.some(kw => low.includes(kw));
 }
 
@@ -202,7 +279,7 @@ function getRelevantMemories(userPrompt = '') {
   const ageProfile = getBabyCurrentAgeProfile();
 
   let text = `\n[THÔNG TIN THỜI GIAN THỰC & HỒ SƠ SẾP MỠ (CẬP NHẬT TỰ ĐỘNG CHUẨN XÁC)]:\n• ${ageProfile.summaryText}\n\n`;
-  text += '[TOÀN BỘ SỔ TAY KIẾN THỨC & DẶN DÒ GIA ĐÌNH BÉ MỠ]:\n';
+  text += '[TOÀN BỘ SỔ TAY KIẾN THỨC & DẶN DÒ GIA ĐÌNH BÉ MỠ] (số liệu theo tuổi trong sổ tay có thể đã cũ: luôn áp chuẩn của tuổi thật ở trên):\n';
   memories.forEach((m) => {
     text += `• #${m.id} [${m.topic}]: ${m.content}\n`;
   });
@@ -253,6 +330,8 @@ function formatMemoriesForUser() {
 }
 
 module.exports = {
+  pullMemoriesFromCloud,
+  pushMemoriesToCloud,
   getPrimaryMemoryFile,
   loadMemories,
   saveMemories,
