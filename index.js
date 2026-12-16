@@ -14,4 +14,8 @@ config.startHealthCheckServer();
 config.initKeepAlive();
 
 // 3. Tải sổ tay từ GitHub Gist (nếu đã cấu hình) rồi mới khởi chạy Telegram Agent Bot
-require('./memoryStore').pullMemoriesFromCloud().finally(() => startBot());
+// Kéo sổ tay + lịch sử chat từ Gist về trước khi bot nhận tin (Render miễn phí xoá ổ đĩa mỗi lần khởi động lại)
+Promise.allSettled([
+  require('./memoryStore').pullMemoriesFromCloud(),
+  require('./historyStore').pullHistoryFromCloud()
+]).finally(() => startBot());

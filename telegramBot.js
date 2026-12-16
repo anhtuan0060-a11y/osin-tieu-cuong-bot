@@ -501,7 +501,7 @@ bot.on(':photo', async (ctx) => {
     clearInterval(typingInterval);
 
     // Lưu vào lịch sử đĩa cứng
-    historyStore.appendChatTurn(sessionKey, 'user', `${finalPhotoPrompt} [Kèm 1 hình ảnh]`);
+    historyStore.appendChatTurn(sessionKey, 'user', `${senderTag}: ${cleanCaption ? `Gửi 1 ảnh kèm yêu cầu: ${cleanCaption}` : 'Vừa gửi 1 bức ảnh'} [Kèm 1 hình ảnh]`);
     historyStore.appendChatTurn(sessionKey, 'model', replyText);
 
     await sendLongMessage(ctx, replyText);
@@ -665,8 +665,12 @@ bot.on('message:text', async (ctx) => {
 
     const replyText = `${baseReply}${autoLearnedNote}`;
 
-    // Lưu vào lịch sử đĩa cứng bền vững
-    historyStore.appendChatTurn(sessionKey, 'user', finalPromptForAI);
+    // Lưu vào lịch sử bản gọn: bỏ thông tin không gian/danh bạ nhóm lặp lại mỗi lượt, rút ngắn đoạn trích dẫn
+    // để 20 lượt gần nhất giữ được nhiều nội dung hội thoại thật hơn
+    const quoteForHistory = quotePrefix
+      ? `${quotePrefix.trim().slice(0, 400)}${quotePrefix.trim().length > 400 ? '…' : ''}\n`
+      : '';
+    historyStore.appendChatTurn(sessionKey, 'user', `${quoteForHistory}${senderTag}: ${cleanText}`);
     historyStore.appendChatTurn(sessionKey, 'model', replyText);
 
     console.log(`✅ Agent phản hồi thành công (${replyText.length} ký tự). Đang gửi về Telegram...`);

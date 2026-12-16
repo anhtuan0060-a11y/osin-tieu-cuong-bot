@@ -38,11 +38,83 @@ function saveAllHistories(allHistories) {
   try {
     const jsonStr = JSON.stringify(allHistories, null, 2);
     fs.writeFileSync(HISTORY_FILE, jsonStr, 'utf8');
+    scheduleHistoryPush();
     return true;
   } catch (err) {
     console.warn('⚠️ Lỗi lưu chat_history.json:', err.message);
     return false;
   }
+}
+
+// ===== ĐỒNG BỘ LỊCH SỬ CHAT LÊN GITHUB GIST =====
+// Render gói miễn phí xoá ổ đĩa mỗi lần ngủ/khởi động lại => mất 20 lượt chat gần nhất.
+// Dùng chung Gist với sổ tay (GITHUB_TOKEN + MEMORY_GIST_ID), lưu thành file riêng chat_history.json.
+const HISTORY_GIST_FILE = 'chat_history.json';
+function isHistorySyncEnabled() {
+  return Boolean(process.env.GITHUB_TOKEN && process.env.MEMORY_GIST_ID);
+}
+function githubHeaders() {
+  return {
+    'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`,
+    'Accept': 'application/vnd.github+json',
+    'User-Agent': 'osin-tieu-cuong-bot'
+  };
+}
+
+// Gọi 1 lần lúc khởi động: kéo lịch sử chat từ Gist về
+async function pullHistoryFromCloud() {
+  if (!isHistorySyncEnabled()) return false;
+  try {
+    const fetch = require('node-fetch');
+    const res = await fetch(`https://api.github.com/gists/${process.env.MEMORY_GIST_ID}`, { headers: githubHeaders(), timeout: 10000 });
+    if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`);
+    const gist = await res.json();
+    const file = gist.files && gist.files[HISTORY_GIST_FILE];
+    if (!file) {
+      console.log('☁️ [Lịch sử chat] Gist chưa có lịch sử chat, sẽ tạo ở lượt chat đầu tiên.');
+      return true;
+    }
+    let content = file.content || '';
+    if (file.truncated && file.raw_url) {
+      content = await (await fetch(file.raw_url, { headers: githubHeaders(), timeout: 10000 })).text();
+    }
+    const data = content ? JSON.parse(content) : null;
+    if (data && typeof data === 'object') {
+      fs.writeFileSync(HISTORY_FILE, JSON.stringify(data, null, 2), 'utf8');
+      console.log(`☁️ [Lịch sử chat] Đã tải lịch sử ${Object.keys(data).length} cuộc trò chuyện từ GitHub Gist.`);
+    }
+    return true;
+  } catch (err) {
+    console.error('❌ [Lịch sử chat] Lỗi tải lịch sử từ GitHub Gist, tạm dùng bản cục bộ:', err.message);
+    return false;
+  }
+}
+
+async function pushHistoryToCloud() {
+  if (!isHistorySyncEnabled()) return false;
+  try {
+    const fetch = require('node-fetch');
+    const content = fs.readFileSync(HISTORY_FILE, 'utf8');
+    const res = await fetch(`https://api.github.com/gists/${process.env.MEMORY_GIST_ID}`, {
+      method: 'PATCH',
+      headers: { ...githubHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: { [HISTORY_GIST_FILE]: { content } } }),
+      timeout: 15000
+    });
+    if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`);
+    return true;
+  } catch (err) {
+    console.error('❌ [Lịch sử chat] Lỗi sao lưu lịch sử lên GitHub Gist:', err.message);
+    return false;
+  }
+}
+
+// Gom các lần ghi liên tiếp (tin người dùng + tin trả lời + nén) thành 1 lần đẩy
+let historyPushTimer = null;
+function scheduleHistoryPush() {
+  if (!isHistorySyncEnabled()) return;
+  clearTimeout(historyPushTimer);
+  historyPushTimer = setTimeout(() => { pushHistoryToCloud(); }, 5000);
 }
 
 // Chuẩn hóa cấu trúc session: tương thích cả dạng mảng cũ lẫn object mới { summary, messages }
@@ -164,12 +236,21 @@ BỎ QUA các câu chào hỏi xã giao, cảm ơn, xin lỗi hoặc chi tiết 
 CHỈ TRẢ VỀ các gạch đầu dòng tóm tắt, không thêm bất kỳ lời dẫn hay chào hỏi nào khác.`;
 
     console.log(`🗜️ [Context Compression] Đang gọi Gemini nén ${COMPRESSION_BATCH_SIZE} tin nhắn cũ cho session ${sessionKey}...`);
-    const response = await ai.models.generateContent({
-      model: 'gemini-flash-lite-latest',
-      contents: prompt
-    });
-
-    const newSummary = (response.text || '').trim();
+    // Thử lần lượt các mô hình nhẹ: 1 mô hình bị quá tải thì vẫn nén được, không để rơi mất các lượt chat cũ
+    let newSummary = '';
+    for (const model of ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: { abortSignal: AbortSignal.timeout(30000) }
+        });
+        newSummary = (response.text || '').trim();
+        if (newSummary) break;
+      } catch (e) {
+        console.warn(`⚠️ [Context Compression] Mô hình ${model} lỗi khi nén: ${String(e.message || '').slice(0, 120)}`);
+      }
+    }
 
     if (newSummary) {
       // Đọc lại dữ liệu tươi từ đĩa để không làm mất tin nhắn mới đến trong lúc nén
@@ -207,7 +288,19 @@ function appendChatTurn(sessionKey, role, text) {
   });
 
   // Phòng ngừa sự cố quá tải cứng (nếu API tóm tắt tạm thời không khả dụng)
+  // Các tin bị cắt vẫn được ghi vắn tắt vào bản tóm tắt để không mất hẳn mạch chuyện cũ
   if (sessionData.messages.length > MAX_MESSAGES_HARD_LIMIT) {
+    const dropped = sessionData.messages.slice(0, sessionData.messages.length - MAX_RECENT_MESSAGES);
+    const droppedTopics = dropped
+      .filter(m => m.role === 'user')
+      .map(m => {
+        const match = m.text.match(/\[Người gửi:[^\]]*\]:\s*([\s\S]+)$/);
+        return '- Đã hỏi: ' + (match ? match[1] : m.text).replace(/\s+/g, ' ').slice(0, 120);
+      })
+      .join('\n');
+    if (droppedTopics) {
+      sessionData.summary = `${sessionData.summary || ''}\n${droppedTopics}`.trim().slice(-3000);
+    }
     sessionData.messages = sessionData.messages.slice(-MAX_RECENT_MESSAGES);
   }
 
@@ -262,5 +355,7 @@ module.exports = {
   clearSessionHistory,
   setOnCompressionComplete,
   compressContextInBackground,
-  getLastUserQuestion
+  getLastUserQuestion,
+  pullHistoryFromCloud,
+  pushHistoryToCloud
 };

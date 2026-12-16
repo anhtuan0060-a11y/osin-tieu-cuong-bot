@@ -161,7 +161,11 @@ async function executeToolCall(toolName, args, telegramContext = null) {
             }))
           };
         }
-        return { status: 'empty', message: 'Không tìm thấy kết quả nào phù hợp trên Internet.' };
+        return {
+          status: 'empty',
+          message: 'Không tìm thấy kết quả nào (công cụ tìm kiếm có thể đang tạm bị chặn). KHÔNG gọi lại searchInternet thêm nữa trong lượt này.',
+          instruction: 'Trả lời bằng kiến thức chung nhưng KHÔNG được đưa con số cụ thể (giá tiền, thời lượng pin, thông số kỹ thuật) như thể đã kiểm chứng. Nếu buộc phải nêu thì ghi rõ "ước lượng, chưa kiểm chứng được lúc này" và gợi ý người dùng hỏi lại sau ít phút để em tra giá/thông số thật.'
+        };
       }
 
       case 'searchMedicalSources': {
@@ -384,8 +388,19 @@ async function sendChatMessageWithRetry(targetChat, messagePayload, maxRetries =
 async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 = null, telegramContext = null) {
   const chat = getOrCreateChatSession(sessionKey, displayName);
 
+  // Chỉ xét lời người dùng thật sự nói (bỏ thẻ không gian, tên người gửi, đoạn trích dẫn) khi quyết định
+  // mở sổ tay / ép tra nguồn y khoa. Tên "Mẹ Mỡ (Yến Oanh)" trong thẻ người gửi từng làm sổ tay luôn bị mở.
+  const senderMatch = userPrompt.match(/\[Người gửi:[^\]]*\]:\s*([\s\S]*)$/);
+  const spokenText = (senderMatch ? senderMatch[1] : userPrompt).trim();
+  // Câu trống không (ngắn, không nêu chủ đề): ghép thêm câu hỏi liền trước để hiểu đang nói về chuyện gì
+  const isAcknowledgement = /^(ok|oke|okay|cảm ơn|cám ơn|thanks|thank|tks|ừ|ừm|uh|vâng|dạ|được rồi|hay quá|tốt quá|good)(?=[\s.,!?]|$)/i.test(spokenText);
+  const isElliptical = spokenText.split(/\s+/).length <= 8 && !isAcknowledgement;
+  const previousQuestion = isElliptical ? historyStore.getLastUserQuestion(sessionKey) : null;
+  const gateText = previousQuestion ? `${previousQuestion}\n${spokenText}` : spokenText;
+  if (previousQuestion) console.log(`🧵 [Context Thread] Câu ngắn "${spokenText}" được hiểu nối tiếp câu trước: "${previousQuestion.slice(0, 80)}"`);
+
   // Áp dụng Intent-Gated Dynamic Memory: Chỉ nạp sổ tay nếu câu hỏi thực sự liên quan đến bé Mỡ
-  const relevantMemory = memoryStore.getRelevantMemories(userPrompt);
+  const relevantMemory = memoryStore.getRelevantMemories(gateText);
   const effectivePrompt = relevantMemory
     ? `${relevantMemory}\n${userPrompt}`
     : userPrompt;
@@ -409,7 +424,7 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
   // Thử lần lượt từng mô hình trong MODEL_CHAIN, luôn bắt đầu lại từ mô hình chính.
   // Khi chuyển mô hình thì mang theo nguyên lịch sử hội thoại để bot không bị "mất trí nhớ".
   // Câu hỏi sức khỏe (không kèm ảnh): ép lượt đầu BẮT BUỘC gọi searchMedicalSources để có tài liệu chuẩn, chống "chém gió"
-  const forceMedicalLookup = !imageBase64 && webTools.isMedicalQuestion(userPrompt);
+  const forceMedicalLookup = !imageBase64 && !isAcknowledgement && webTools.isMedicalQuestion(gateText);
   const firstTurnConfig = forceMedicalLookup
     ? { toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['searchMedicalSources'] } } }
     : {};
@@ -438,6 +453,8 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
   // Vòng lặp giải quyết Tool Calls (tối đa 5 vòng để tránh lặp vô tận)
   let loopCount = 0;
   const consultedSources = [];
+  // Đếm số lần tra cứu web thành công / thất bại trong lượt này
+  const webLookup = { ok: 0, failed: 0 };
   // Link hợp lệ = link người dùng gửi + link công cụ trả về
   const knownUrls = new Set(webTools.extractUrls(userPrompt));
   const activeChat = activeSessions.get(sessionKey);
@@ -448,7 +465,15 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
 
     const functionResponses = await Promise.all(
       currentResponse.functionCalls.map(async (call) => {
-        const result = await executeToolCall(call.name, call.args, telegramContext);
+        // Công cụ tìm kiếm đã bị chặn ở lượt này thì không tìm lại nữa (tránh lặp 4-5 vòng mất 20 giây)
+        const isSearchTool = call.name === 'searchInternet' || call.name === 'searchMedicalSources';
+        const result = (isSearchTool && webLookup.failed > 0 && webLookup.ok === 0)
+          ? { status: 'empty', message: 'Công cụ tìm kiếm đang tạm bị chặn, KHÔNG tìm lại nữa. Hãy trả lời ngay và nói rõ chưa kiểm chứng được số liệu.' }
+          : await executeToolCall(call.name, call.args, telegramContext);
+        if (['searchInternet', 'searchMedicalSources', 'fetchWebPage'].includes(call.name)) {
+          if (result && result.status === 'success') webLookup.ok++;
+          else if (isSearchTool) webLookup.failed++;
+        }
         // Ghi lại mọi đường link thật mà công cụ trả về (để chặn link bịa trong câu trả lời)
         (JSON.stringify(result || {}).match(/https?:\/\/[^\s"\\<>]+/g) || []).forEach(u => knownUrls.add(u));
         // Ghi lại các tài liệu y khoa đã đọc thật để gắn nguồn cuối câu trả lời
@@ -531,6 +556,12 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
       .filter(s => !seenUrls.has(s.url) && seenUrls.add(s.url))
       .map(s => `• [${s.sourceName}](${s.url})`);
     finalText += `\n\n📚 Nguồn đã tra cứu:\n${lines.join('\n')}`;
+  }
+
+  // Tra cứu thất bại hoàn toàn mà câu trả lời vẫn có con số: gắn cảnh báo để người đọc không tin nhầm là số đã kiểm chứng
+  if (finalText && webLookup.failed > 0 && webLookup.ok === 0 && /\d/.test(finalText)) {
+    console.warn('⚠️ [Fact Guard] Không tra được nguồn, gắn cảnh báo số liệu chưa kiểm chứng.');
+    finalText += '\n\n⚠️ Lúc này em chưa tra được nguồn trên mạng (công cụ tìm kiếm đang tạm nghẽn), nên các con số ở trên chỉ là ước lượng theo hiểu biết chung, chưa kiểm chứng. Mình hỏi lại em sau vài phút để em tra giá và thông số thật nhé!';
   }
 
   const finalReply = finalText || 'Dạ Ba Mỡ ơi, Tiểu Cường đang tra cứu thông tin này nhưng mạng bên ngoài phản hồi hơi chậm, Ba Mỡ đợi em một chút rồi hỏi lại giúp em nhé! 🙏';
