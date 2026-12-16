@@ -190,7 +190,57 @@ function formatUrlContent(info) {
 }
 
 // Tra cứu thông tin trên Internet qua DuckDuckGo HTML
+// ===== TÌM KIẾM QUA TAVILY (dịch vụ tìm kiếm dành cho AI, ổn định, không bị chặn như DuckDuckGo) =====
+// Bật bằng biến môi trường TAVILY_API_KEY. Không có key hoặc Tavily lỗi/hết lượt thì tự quay về DuckDuckGo.
+let tavilyDisabledUntil = 0;
+async function searchTavily(query) {
+  const key = process.env.TAVILY_API_KEY;
+  if (!key || Date.now() < tavilyDisabledUntil) return null;
+  // Chuyển bộ lọc "site:a OR site:b" trong câu tìm thành tham số include_domains của Tavily
+  const domains = [...query.matchAll(/site:([^\s)]+)/gi)].map(m => m[1]);
+  const cleanQuery = query.replace(/\(?\s*site:[^\s)]+\s*\)?/gi, ' ').replace(/\bOR\b/g, ' ').replace(/\s+/g, ' ').trim();
+  try {
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
+      body: JSON.stringify({
+        query: cleanQuery.slice(0, 380),
+        search_depth: 'basic',
+        max_results: 8,
+        ...(domains.length ? { include_domains: domains } : {})
+      }),
+      timeout: 15000
+    });
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 150);
+      // Hết lượt miễn phí / sai key: tạm ngưng Tavily 1 giờ, dùng DuckDuckGo
+      if ([401, 403, 429, 432, 433].includes(res.status)) tavilyDisabledUntil = Date.now() + 3600 * 1000;
+      console.warn(`⚠️ [Tavily] HTTP ${res.status}: ${body}. Chuyển sang DuckDuckGo.`);
+      return null;
+    }
+    const data = await res.json();
+    const results = (data.results || [])
+      .filter(r => r.url && (r.content || r.title))
+      .map(r => ({
+        title: decodeEntities(r.title || 'Nguồn tham khảo').trim(),
+        snippet: decodeEntities(String(r.content || '')).replace(/\s+/g, ' ').trim().slice(0, 400),
+        url: r.url
+      }));
+    console.log(`🔎 [Tavily] "${cleanQuery.slice(0, 60)}"${domains.length ? ` (${domains.length} trang uy tín)` : ''}: ${results.length} kết quả`);
+    return results;
+  } catch (err) {
+    console.warn('⚠️ [Tavily] Lỗi kết nối:', err.message, '. Chuyển sang DuckDuckGo.');
+    return null;
+  }
+}
+
 async function searchWeb(query) {
+  const tavilyResults = await searchTavily(query);
+  if (tavilyResults && tavilyResults.length > 0) return tavilyResults;
+  return searchDuckDuckGo(query);
+}
+
+async function searchDuckDuckGo(query) {
   try {
     const url = 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query);
     const res = await fetch(url, {
