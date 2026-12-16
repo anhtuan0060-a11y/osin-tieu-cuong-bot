@@ -8,6 +8,10 @@ const webTools = require('./webSearch');
 const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
 const PRIMARY_MODEL = 'gemini-flash-lite-latest';
 const FALLBACK_MODEL = 'gemini-flash-latest';
+// Chuỗi mô hình thử lần lượt khi Google quá tải (503) hoặc hết hạn mức (429): mỗi mô hình có hạn mức riêng
+const MODEL_CHAIN = [PRIMARY_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', FALLBACK_MODEL];
+// Thời gian chờ tối đa cho mỗi lần gọi Gemini, quá thời gian thì bỏ và chuyển hướng khác
+const REQUEST_TIMEOUT_MS = 30000;
 
 // Khai báo bộ công cụ (Tools) cho Gemini Function Calling
 const agentToolDeclarations = [
@@ -313,15 +317,19 @@ async function sendChatMessageWithRetry(targetChat, messagePayload, maxRetries =
   let attempt = 0;
   while (attempt <= maxRetries) {
     try {
-      return await targetChat.sendMessage({ message: messagePayload });
+      // Truyền lại toàn bộ cấu hình phiên (system prompt, tools) kèm tín hiệu hủy khi quá thời gian
+      return await targetChat.sendMessage({
+        message: messagePayload,
+        config: { ...targetChat.config, abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }
+      });
     } catch (err) {
       attempt++;
-      const isTemporary = /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|fetch failed/i.test(err.message || '');
+      const isTemporary = /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|fetch failed|abort|timeout/i.test(err.message || '');
       if (isTemporary && attempt <= maxRetries) {
         const matchSec = (err.message || '').match(/retry in ([\d\.]+)s/i);
         let waitMs = matchSec ? Math.ceil(parseFloat(matchSec[1]) + 2) * 1000 : attempt * 6000;
         waitMs = Math.min(waitMs, 45000);
-        const reason = (err.message || '').match(/429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|fetch failed/i);
+        const reason = (err.message || '').match(/429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|fetch failed|abort|timeout/i);
         console.warn(`⏳ [Gemini API Retry] Lỗi tạm thời (${reason ? reason[0] : 'không rõ'}), đang đợi ${(waitMs / 1000).toFixed(0)}s thử lại lần ${attempt}/${maxRetries}...`);
         await new Promise(r => setTimeout(r, waitMs));
       } else {
@@ -357,22 +365,26 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
     initialMessage = effectivePrompt;
   }
 
+  // Thử lần lượt từng mô hình trong MODEL_CHAIN, luôn bắt đầu lại từ mô hình chính.
+  // Khi chuyển mô hình thì mang theo nguyên lịch sử hội thoại để bot không bị "mất trí nhớ".
   let currentResponse;
-  try {
-    // Mô hình chính chỉ thử lại 1 lần, lỗi tiếp thì chuyển ngay sang mô hình dự phòng để không bắt người dùng chờ lâu
-    currentResponse = await sendChatMessageWithRetry(chat, initialMessage, 1);
-  } catch (err) {
-    console.warn('⚠️ Lỗi gọi mô hình chính, đang thử lại với fallback model:', err.message);
-    const fallbackChat = ai.chats.create({
-      model: FALLBACK_MODEL,
-      config: {
-        systemInstruction: buildSystemPrompt(displayName),
-        temperature: 0.7,
-        tools: [{ functionDeclarations: agentToolDeclarations }]
-      }
-    });
-    activeSessions.set(sessionKey, fallbackChat);
-    currentResponse = await sendChatMessageWithRetry(fallbackChat, initialMessage);
+  for (let i = 0; i < MODEL_CHAIN.length; i++) {
+    const modelName = MODEL_CHAIN[i];
+    const isLast = i === MODEL_CHAIN.length - 1;
+    const prevChat = activeSessions.get(sessionKey) || chat;
+    const targetChat = prevChat.model === modelName
+      ? prevChat
+      : ai.chats.create({ model: modelName, history: prevChat.getHistory(true), config: prevChat.config });
+    try {
+      // Mô hình chưa phải cuối chuỗi: lỗi là chuyển ngay, không chờ thử lại
+      currentResponse = await sendChatMessageWithRetry(targetChat, initialMessage, isLast ? 2 : 0);
+      activeSessions.set(sessionKey, targetChat);
+      if (i > 0) console.log(`🔀 [Model Chain] Đã trả lời bằng mô hình dự phòng: ${modelName}`);
+      break;
+    } catch (err) {
+      console.warn(`⚠️ [Model Chain] Mô hình ${modelName} lỗi: ${String(err.message || '').slice(0, 150)}`);
+      if (isLast) throw err;
+    }
   }
 
   // Vòng lặp giải quyết Tool Calls (tối đa 5 vòng để tránh lặp vô tận)
@@ -395,7 +407,7 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
       })
     );
 
-    currentResponse = await sendChatMessageWithRetry(activeChat, functionResponses);
+    currentResponse = await sendChatMessageWithRetry(activeChat, functionResponses, 2);
   }
 
   // Nếu sau các vòng lặp mà Gemini vẫn trả về functionCall (chưa chốt text câu trả lời):
