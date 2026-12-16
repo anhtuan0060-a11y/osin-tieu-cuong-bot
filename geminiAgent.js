@@ -4,6 +4,7 @@ const { buildSystemPrompt } = require('./systemPrompt');
 const historyStore = require('./historyStore');
 const memoryStore = require('./memoryStore');
 const webTools = require('./webSearch');
+const babyApp = require('./babyAppStore');
 
 const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
 const PRIMARY_MODEL = 'gemini-flash-lite-latest';
@@ -112,6 +113,24 @@ const agentToolDeclarations = [
     }
   },
   {
+    name: 'getBabyData',
+    description: 'Đọc DỮ LIỆU THẬT mà Ba Mẹ đã ghi trong app chăm sóc bé Mỡ: các cữ bú (giờ, ml, loại sữa), giấc ngủ, thay tã, cân nặng/chiều cao theo thời gian, các mũi đã tiêm và chưa tiêm, nhiệt độ/thuốc/vitamin, kèm tuổi chính xác của bé. BẮT BUỘC gọi khi hỏi về chuyện đã xảy ra với bé (hôm nay bú bao nhiêu, cữ cuối lúc mấy giờ, ngủ được bao lâu, mấy ngày chưa ị, cân nặng mới nhất, tăng cân có đều không, mũi nào sắp tới), và khi cần lượng sữa, cân nặng, tuổi thật của bé để tư vấn. Số liệu từ tool này ưu tiên hơn sổ tay. Không được bịa số nếu tool không trả về.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        topic: {
+          type: Type.STRING,
+          description: 'Mục cần xem: feeding (bú), sleep (ngủ), diaper (tã), growth (cân nặng, chiều cao), vaccine (tiêm chủng), health (nhiệt độ, thuốc), all (tất cả)'
+        },
+        days: {
+          type: Type.NUMBER,
+          description: 'Số ngày gần nhất cần xem, tính cả hôm nay (1 = chỉ hôm nay, 2 = hôm nay và hôm qua, 7 = một tuần). Mặc định 3.'
+        }
+      },
+      required: ['topic']
+    }
+  },
+  {
     name: 'getTelegramGroupInfo',
     description: 'Tra cứu thông tin kỹ thuật và quản trị về nhóm Telegram (tên nhóm, số lượng thành viên, chat ID, loại nhóm, người gửi, hoặc danh sách các nhóm bot đang tham gia). BẮT BUỘC gọi tool này khi người dùng hỏi về nhóm, số lượng thành viên, kiểm tra xem bot đang ở những nhóm nào, hoặc hỏi về một nhóm cụ thể như "group bé mỡ".',
     parameters: {
@@ -212,6 +231,18 @@ async function executeToolCall(toolName, args, telegramContext = null) {
           foundCount: matched.length > 0 ? matched.length : memories.length,
           memories: matched.length > 0 ? matched : memories
         };
+      }
+
+      case 'getBabyData': {
+        if (!babyApp.isEnabled()) {
+          return { status: 'failed', message: 'Chưa nối app chăm sóc bé (thiếu BABY_APP_SHEET_URL). Dùng sổ tay gia đình thay thế và nói rõ số liệu có thể chưa mới.' };
+        }
+        try {
+          const report = await babyApp.getBabyReport({ topic: args.topic, days: args.days });
+          return { status: 'success', report, instruction: 'Trả lời dựa trên đúng số liệu này. Ngày nào không có ghi chép thì nói là app chưa ghi, không suy diễn là bé không bú/không ngủ.' };
+        } catch (err) {
+          return { status: 'failed', message: `Không đọc được app chăm sóc bé: ${err.message}. Nói rõ cho Ba Mẹ biết, không được tự đoán số liệu.` };
+        }
       }
 
       case 'saveToNotebook': {
@@ -425,10 +456,14 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
   // Khi chuyển mô hình thì mang theo nguyên lịch sử hội thoại để bot không bị "mất trí nhớ".
   // Câu hỏi sức khỏe (không kèm ảnh): ép lượt đầu BẮT BUỘC gọi searchMedicalSources để có tài liệu chuẩn, chống "chém gió"
   const forceMedicalLookup = !imageBase64 && !isAcknowledgement && webTools.isMedicalQuestion(gateText);
-  const firstTurnConfig = forceMedicalLookup
-    ? { toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['searchMedicalSources'] } } }
+  // Câu hỏi về số liệu đã ghi của bé: ép tra app chăm sóc bé (có thể kèm tra y khoa nếu cũng là câu sức khỏe)
+  const forceBabyData = !imageBase64 && !isAcknowledgement && babyApp.isBabyDataQuestion(gateText);
+  const forcedTools = [...(forceBabyData ? ['getBabyData'] : []), ...(forceMedicalLookup ? ['searchMedicalSources'] : [])];
+  const firstTurnConfig = forcedTools.length
+    ? { toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: forcedTools } } }
     : {};
   if (forceMedicalLookup) console.log('🩺 [Medical Gate] Câu hỏi sức khỏe: bắt buộc tra nguồn y khoa uy tín trước khi trả lời.');
+  if (forceBabyData) console.log('👶 [Baby Data Gate] Câu hỏi về số liệu của bé: bắt buộc đọc app chăm sóc bé.');
 
   let currentResponse;
   for (let i = 0; i < MODEL_CHAIN.length; i++) {
