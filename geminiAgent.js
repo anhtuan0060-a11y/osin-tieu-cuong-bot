@@ -321,7 +321,8 @@ async function sendChatMessageWithRetry(targetChat, messagePayload, maxRetries =
         const matchSec = (err.message || '').match(/retry in ([\d\.]+)s/i);
         let waitMs = matchSec ? Math.ceil(parseFloat(matchSec[1]) + 2) * 1000 : attempt * 6000;
         waitMs = Math.min(waitMs, 45000);
-        console.warn(`⏳ [Gemini API Retry] Lỗi mạng/hạn mức tạm thời, đang đợi ${(waitMs / 1000).toFixed(0)}s thử lại lần ${attempt}/${maxRetries}...`);
+        const reason = (err.message || '').match(/429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|fetch failed/i);
+        console.warn(`⏳ [Gemini API Retry] Lỗi tạm thời (${reason ? reason[0] : 'không rõ'}), đang đợi ${(waitMs / 1000).toFixed(0)}s thử lại lần ${attempt}/${maxRetries}...`);
         await new Promise(r => setTimeout(r, waitMs));
       } else {
         throw err;
@@ -358,7 +359,8 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
 
   let currentResponse;
   try {
-    currentResponse = await sendChatMessageWithRetry(chat, initialMessage);
+    // Mô hình chính chỉ thử lại 1 lần, lỗi tiếp thì chuyển ngay sang mô hình dự phòng để không bắt người dùng chờ lâu
+    currentResponse = await sendChatMessageWithRetry(chat, initialMessage, 1);
   } catch (err) {
     console.warn('⚠️ Lỗi gọi mô hình chính, đang thử lại với fallback model:', err.message);
     const fallbackChat = ai.chats.create({
