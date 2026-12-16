@@ -193,7 +193,8 @@ function formatUrlContent(info) {
 // ===== TÌM KIẾM QUA TAVILY (dịch vụ tìm kiếm dành cho AI, ổn định, không bị chặn như DuckDuckGo) =====
 // Bật bằng biến môi trường TAVILY_API_KEY. Không có key hoặc Tavily lỗi/hết lượt thì tự quay về DuckDuckGo.
 let tavilyDisabledUntil = 0;
-async function searchTavily(query) {
+// withContent = true: nhờ Tavily bóc sẵn nội dung bài (đọc được cả trang chặn bot như Mayo Clinic, AAP)
+async function searchTavily(query, withContent = false) {
   const key = process.env.TAVILY_API_KEY;
   if (!key || Date.now() < tavilyDisabledUntil) return null;
   // Chuyển bộ lọc "site:a OR site:b" trong câu tìm thành tham số include_domains của Tavily
@@ -207,6 +208,7 @@ async function searchTavily(query) {
         query: cleanQuery.slice(0, 380),
         search_depth: 'basic',
         max_results: 8,
+        ...(withContent ? { include_raw_content: 'text' } : {}),
         ...(domains.length ? { include_domains: domains } : {})
       }),
       timeout: 15000
@@ -224,7 +226,8 @@ async function searchTavily(query) {
       .map(r => ({
         title: decodeEntities(r.title || 'Nguồn tham khảo').trim(),
         snippet: decodeEntities(String(r.content || '')).replace(/\s+/g, ' ').trim().slice(0, 400),
-        url: r.url
+        url: r.url,
+        ...(withContent && r.raw_content ? { rawContent: String(r.raw_content).slice(0, 60000) } : {})
       }));
     console.log(`🔎 [Tavily] "${cleanQuery.slice(0, 60)}"${domains.length ? ` (${domains.length} trang uy tín)` : ''}: ${results.length} kết quả`);
     return results;
@@ -234,8 +237,8 @@ async function searchTavily(query) {
   }
 }
 
-async function searchWeb(query) {
-  const tavilyResults = await searchTavily(query);
+async function searchWeb(query, withContent = false) {
+  const tavilyResults = await searchTavily(query, withContent);
   if (tavilyResults && tavilyResults.length > 0) return tavilyResults;
   return searchDuckDuckGo(query);
 }
@@ -349,13 +352,13 @@ async function searchTrustedSources(query, englishQuery = '') {
   const siteFilter = sites => sites.map(s => `site:${s}`).join(' OR ');
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   // Tìm lần lượt (không dồn 3 lượt cùng lúc) để DuckDuckGo không chặn tạm vì gọi quá dày
-  let vn = await searchWeb(`${query} ${siteFilter(VN_SITES)}`);
-  let intl = await searchWeb(`${englishQuery || query} ${siteFilter(INTL_SITES)}`);
+  let vn = await searchWeb(`${query} ${siteFilter(VN_SITES)}`, true);
+  let intl = await searchWeb(`${englishQuery || query} ${siteFilter(INTL_SITES)}`, true);
   let plain = vn.length + intl.length < 4 ? await searchWeb(query) : [];
   if (vn.length + intl.length + plain.length === 0) {
     await sleep(2000);
-    vn = await searchWeb(`${query} ${siteFilter(VN_SITES)}`);
-    intl = await searchWeb(`${englishQuery || query} ${siteFilter(INTL_SITES)}`);
+    vn = await searchWeb(`${query} ${siteFilter(VN_SITES)}`, true);
+    intl = await searchWeb(`${englishQuery || query} ${siteFilter(INTL_SITES)}`, true);
   }
 
   // Xen kẽ nguồn Việt và quốc tế để có cả hai góc nhìn
@@ -372,14 +375,30 @@ async function searchTrustedSources(query, englishQuery = '') {
     trusted.push({ ...r, sourceName: name });
   }
 
-  // Đọc thật nội dung 3 bài đầu đọc được (bỏ PDF, trang lỗi)
+  // Ưu tiên đa dạng nguồn: lượt đầu mỗi tổ chức 1 bài, sau đó mới tới bài thứ 2 của cùng tổ chức
+  const usedNames = new Set();
+  const firstPass = trusted.filter(r => !usedNames.has(r.sourceName) && usedNames.add(r.sourceName));
+  const candidates = [...firstPass, ...trusted.filter(r => !firstPass.includes(r))];
+
+  // Đọc thật nội dung 3 bài (bỏ PDF, trang lỗi). Có nội dung Tavily bóc sẵn thì dùng luôn, không cần tải trang
+  const focus = `${query} ${englishQuery}`;
   const readSources = [];
-  for (const r of trusted) {
+  for (const r of candidates) {
     if (readSources.length >= 3) break;
     if (/\.pdf($|\?)/i.test(r.url)) continue;
-    const page = await fetchUrlContent(r.url, `${query} ${englishQuery}`, 2500);
-    if (page.error || !page.content || page.content.length < 200) continue;
-    readSources.push({ sourceName: r.sourceName, title: page.title || r.title, url: r.url, excerpt: page.content });
+    let excerpt = '';
+    let title = r.title;
+    if (r.rawContent && r.rawContent.length >= 200) {
+      const parts = r.rawContent.split(/\n+/).map(s => s.replace(/\s+/g, ' ').trim()).filter(s => s.length >= 25 || /^#/.test(s));
+      excerpt = selectRelevant(parts, focus, 2500);
+    } else {
+      const page = await fetchUrlContent(r.url, focus, 2500);
+      if (page.error || !page.content) continue;
+      excerpt = page.content;
+      title = page.title || r.title;
+    }
+    if (excerpt.length < 200) continue;
+    readSources.push({ sourceName: r.sourceName, title, url: r.url, excerpt });
   }
 
   const otherResults = trusted

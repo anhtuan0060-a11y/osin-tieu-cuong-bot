@@ -457,7 +457,30 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
   const webLookup = { ok: 0, failed: 0 };
   // Link hợp lệ = link người dùng gửi + link công cụ trả về
   const knownUrls = new Set(webTools.extractUrls(userPrompt));
-  const activeChat = activeSessions.get(sessionKey);
+  let activeChat = activeSessions.get(sessionKey);
+
+  // Gửi kết quả công cụ: mô hình hiện tại quá tải thì chuyển sang mô hình khác trong chuỗi, mang theo nguyên lịch sử
+  // (kể cả tài liệu vừa tra), để không mất công tra cứu chỉ vì Google nghẽn đúng lúc tổng hợp câu trả lời
+  async function sendToolResultsWithFallback(payload) {
+    try {
+      return await sendChatMessageWithRetry(activeChat, payload, 1);
+    } catch (err) {
+      let lastErr = err;
+      for (const modelName of MODEL_CHAIN.filter(m => m !== activeChat.model)) {
+        console.warn(`🔀 [Model Chain] Bước tổng hợp lỗi (${String(lastErr.message || '').slice(0, 60)}), chuyển sang ${modelName}...`);
+        const nextChat = ai.chats.create({ model: modelName, history: activeChat.getHistory(true), config: activeChat.config });
+        try {
+          const res = await sendChatMessageWithRetry(nextChat, payload, 0);
+          activeChat = nextChat;
+          activeSessions.set(sessionKey, nextChat);
+          return res;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr;
+    }
+  }
 
   while (currentResponse.functionCalls && currentResponse.functionCalls.length > 0 && loopCount < 5) {
     loopCount++;
@@ -489,7 +512,7 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
       })
     );
 
-    currentResponse = await sendChatMessageWithRetry(activeChat, functionResponses, 2);
+    currentResponse = await sendToolResultsWithFallback(functionResponses);
   }
 
   // Nếu sau các vòng lặp mà Gemini vẫn trả về functionCall (chưa chốt text câu trả lời):
