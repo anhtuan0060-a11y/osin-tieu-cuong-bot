@@ -6,6 +6,8 @@ const config = require('./config');
 const memoryStore = require('./memoryStore');
 const historyStore = require('./historyStore');
 const { extractQuotedMessage } = require('./quoteReader');
+const babyApp = require('./babyAppStore');
+const feedReminder = require('./feedReminder');
 const { ai, askGeminiAgent, getOrCreateChatSession, resetChatSession, resetAllChatSessions } = require('./geminiAgent');
 
 // Đường dẫn file lưu danh bạ các nhóm Telegram mà bot đang tham gia
@@ -349,6 +351,25 @@ bot.command(['reset', 'new'], async (ctx) => {
   await ctx.reply('🧹 Dạ, Tiểu Cường đã dọn dẹp sạch cuộc trò chuyện ngắn hạn cũ! Nhưng các kiến thức trong **Sổ tay vĩnh viễn** thì em vẫn nhớ 100% nha Sếp. Sếp muốn bảo em làm gì tiếp theo đây ạ? 🤩');
 });
 
+// 9.1 Lệnh /nhacbu: bật/tắt tự nhắc khi tới cữ bú tiếp theo (giờ dự kiến lấy từ app chăm sóc bé)
+bot.command('nhacbu', async (ctx) => {
+  const arg = (ctx.match || '').trim().toLowerCase();
+  const chatId = ctx.chat.id;
+  if (['bat', 'bật', 'on'].includes(arg)) feedReminder.setChatEnabled(chatId, true);
+  else if (['tat', 'tắt', 'off'].includes(arg)) feedReminder.setChatEnabled(chatId, false);
+  const on = feedReminder.isChatEnabled(chatId);
+  let nextText = '';
+  try {
+    const next = babyApp.isEnabled() ? babyApp.computeNextFeed(await babyApp.fetchAppData()) : null;
+    if (next) nextText = `\n⏰ Cữ tới dự kiến: ${babyApp.vnTime(next.minTime)} – ${babyApp.vnTime(next.maxTime)} (cữ trước ${babyApp.vnTime(next.last.timestamp)}).`;
+  } catch (e) { nextText = '\n⚠️ Chưa đọc được app chăm sóc bé.'; }
+  await ctx.reply(
+    `🍼 Nhắc cữ bú ở cuộc trò chuyện này: ${on ? 'ĐANG BẬT ✅' : 'ĐANG TẮT'}${nextText}\n` +
+    `Gõ /nhacbu bat để bật, /nhacbu tat để tắt.\n` +
+    `Mã cuộc trò chuyện: ${chatId} (đặt vào biến FEED_REMINDER_CHAT_ID trên Render để nhắc không bị mất khi bot khởi động lại).`
+  );
+});
+
 // 10. Lệnh /help
 bot.command('help', async (ctx) => {
   const helpText = `📖 **HƯỚNG DẪN SỬ DỤNG OSIN TIỂU CƯỜNG:**
@@ -371,6 +392,8 @@ bot.command('help', async (ctx) => {
 
 4. **Trò chuyện & Chăm sóc Sếp Mỡ:**
    • Cứ hỏi đáp tự nhiên, bot tự nhớ ngữ cảnh và áp dụng quy tắc đã học.
+   • Hỏi số liệu thật trong app: "hôm nay bé bú bao nhiêu", "mũi tiêm nào sắp tới"...
+   • Tự nhắc khi tới cữ bú (giờ dự kiến theo app): \`/nhacbu bat\` / \`/nhacbu tat\`
 
 Chúc Ba Mẹ có những trải nghiệm thật tuyệt vời! 🚀`;
   await ctx.reply(helpText, { parse_mode: 'Markdown' });
@@ -727,6 +750,7 @@ async function startBot(maxRetries = 10, retryDelayMs = 4000) {
         drop_pending_updates: false,
         onStart: (botInfo) => {
           console.log(`✅ [Telegram Bot] @${botInfo.username} đã kết nối thành công 24/7!`);
+          feedReminder.startFeedReminder(bot.api);
         }
       });
       break; // Bot dừng bình thường nếu có lệnh ngắt

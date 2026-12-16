@@ -101,10 +101,37 @@ function feedLine(f) {
   return `${vnTime(f.timestamp)} ${f.note || f.type}`;
 }
 
+// Giờ cữ bú tới dự kiến: CÙNG công thức với app (FeedingTab.tsx) – giãn cách tiêu hóa theo tuổi và loại sữa cữ trước
+function computeNextFeed(data) {
+  const last = (data.feedings || []).filter(f => f.timestamp).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))[0];
+  if (!last) return null;
+  const birthKey = parseLooseDate(data.profile?.birthDate) || '2026-07-13';
+  const age = ageText(birthKey, vnDayKey(Date.now()));
+  const isFormula = last.type === 'bottle' && last.bottleDetails?.milkType === 'formula';
+  let minH = isFormula ? 3.5 : 3.0;
+  let maxH = isFormula ? 4.0 : 3.5;
+  if (age.months < 2) { minH = 2.0; maxH = 2.5; }
+  else if (age.months < 4) { minH = isFormula ? 3.0 : 2.5; maxH = isFormula ? 3.5 : 3.0; }
+  let recMin = 150, recMax = 170;
+  if (age.months < 2) { recMin = 90; recMax = 120; }
+  else if (age.months < 4) { recMin = 120; recMax = 150; }
+  else if (age.months >= 6) { recMin = 180; recMax = 200; }
+  const lastMs = new Date(last.timestamp).getTime();
+  return {
+    last, isFormula, minH, maxH, recMin, recMax,
+    minTime: new Date(lastMs + minH * 3600000),
+    maxTime: new Date(lastMs + maxH * 3600000),
+    milkLabel: isFormula ? 'sữa công thức' : 'sữa mẹ',
+    lastText: feedLine(last)
+  };
+}
+
 function feedingSection(data, keys) {
   const feeds = (data.feedings || []).filter(f => f.timestamp).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
   const out = ['## CỮ BÚ'];
   if (feeds[0]) out.push(`Cữ gần nhất: ${dayLabel(vnDayKey(feeds[0].timestamp))} ${feedLine(feeds[0])} (${agoText(feeds[0].timestamp)})`);
+  const next = computeNextFeed(data);
+  if (next) out.push(`Cữ tới dự kiến (theo app): ${vnTime(next.minTime)}–${vnTime(next.maxTime)} (giãn cách ${next.minH}–${next.maxH} giờ sau cữ ${next.milkLabel}); lượng khuyến nghị ${next.recMin}–${next.recMax}ml/cữ.`);
   for (const key of keys) {
     const day = feeds.filter(f => vnDayKey(f.timestamp) === key).reverse();
     const formula = day.filter(f => f.type === 'bottle' && f.bottleDetails?.milkType !== 'breast_milk').reduce((s, f) => s + (Number(f.bottleDetails?.amountMl) || 0), 0);
@@ -226,4 +253,4 @@ function isBabyDataQuestion(text = '') {
   return isEnabled() && DATA_SUBJECT.test(text) && DATA_ASK.test(text);
 }
 
-module.exports = { isEnabled, fetchAppData, getBabyReport, isBabyDataQuestion, parseLooseDate };
+module.exports = { isEnabled, fetchAppData, getBabyReport, isBabyDataQuestion, parseLooseDate, computeNextFeed, vnTime, vnDayKey };
