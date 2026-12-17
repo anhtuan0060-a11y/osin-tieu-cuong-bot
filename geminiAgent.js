@@ -239,7 +239,7 @@ async function executeToolCall(toolName, args, telegramContext = null) {
         }
         try {
           const report = await babyApp.getBabyReport({ topic: args.topic, days: args.days });
-          return { status: 'success', report, instruction: 'Trả lời dựa trên đúng số liệu này. Ngày nào không có ghi chép thì nói là app chưa ghi, không suy diễn là bé không bú/không ngủ.' };
+          return { status: 'success', report, instruction: 'Trả lời dựa trên đúng số liệu này. Luôn nêu giờ tải số liệu (dòng "Số liệu app tải lúc…") trong câu trả lời. Nếu có ⚠️ số liệu CŨ thì nói rõ là chưa lấy được dữ liệu mới nhất. Ngày nào không có ghi chép thì nói là app chưa ghi, không suy diễn là bé không bú/không ngủ. Không được khẳng định "chưa ghi nhận" dựa trên trí nhớ cuộc trò chuyện cũ.' };
         } catch (err) {
           return { status: 'failed', message: `Không đọc được app chăm sóc bé: ${err.message}. Nói rõ cho Ba Mẹ biết, không được tự đoán số liệu.` };
         }

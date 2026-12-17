@@ -7,6 +7,7 @@ const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 let cache = null; // { at, data }
 let inflight = null;
+let loadState = { stale: false, error: null }; // lần tải gần nhất có lỗi hay không
 
 function isEnabled() {
   return /^https:\/\/script\.google\.com\//.test(SHEET_URL);
@@ -23,10 +24,12 @@ async function fetchAppData(force = false) {
       const json = JSON.parse(await res.text());
       if (json.status !== 'success' || !json.data) throw new Error(json.message || 'Phản hồi không hợp lệ');
       cache = { at: Date.now(), data: json.data };
+      loadState = { stale: false, error: null };
       console.log(`👶 [App bé] Đã tải dữ liệu: ${(json.data.feedings || []).length} cữ bú, ${(json.data.sleeps || []).length} giấc ngủ, ${(json.data.diapers || []).length} lần thay tã.`);
       return json.data;
     } catch (err) {
       if (cache) {
+        loadState = { stale: true, error: err.message };
         console.warn(`⚠️ [App bé] Lỗi tải (${err.message}), dùng dữ liệu tải lúc ${new Date(cache.at).toISOString()}.`);
         return cache.data;
       }
@@ -235,6 +238,9 @@ async function getBabyReport({ topic = 'all', days = 3 } = {}) {
   const age = ageText(birthKey, todayKey);
   const t = String(topic || 'all').toLowerCase();
   const want = (k) => t === 'all' || t === k;
+  const loadedAt = cache ? cache.at : Date.now();
+  const loadLine = `Số liệu app tải lúc ${dayLabel(vnDayKey(loadedAt))} ${vnTime(loadedAt)}` +
+    (loadState.stale ? ` ⚠️ LẦN TẢI MỚI NHẤT LỖI (${loadState.error}) nên đây là số liệu CŨ – phải nói rõ cho Ba Mẹ.` : '.');
 
   const parts = [`Dữ liệu app chăm sóc bé (giờ Việt Nam). Bây giờ: ${dayLabel(todayKey)} ${vnTime(Date.now())}. ${data.profile?.nickname || 'Bé Mỡ'} sinh ${dayLabel(birthKey)}, hiện ${age.text}.`];
   if (want('feeding')) parts.push(feedingSection(data, keys));
@@ -243,14 +249,16 @@ async function getBabyReport({ topic = 'all', days = 3 } = {}) {
   if (want('growth')) parts.push(growthSection(data));
   if (want('vaccine')) parts.push(vaccineSection(data, age));
   if (want('health')) parts.push(healthSection(data));
+  parts.unshift(loadLine);
   return parts.join('\n\n');
 }
 
 // Câu hỏi về số liệu đã ghi của bé (để ép bot tra app thay vì đoán)
 const DATA_SUBJECT = /(bú|sữa|ngủ|tã|bỉm|ị|tè|cân|nặng|cao|vòng đầu|tiêm|mũi|vắc|nhiệt độ|uống thuốc|vitamin)/i;
-const DATA_ASK = /(hôm nay|hôm qua|sáng nay|tối qua|đêm qua|chiều nay|tuần này|mấy ngày|bao nhiêu|mấy cữ|mấy lần|mấy giấc|lần cuối|gần nhất|lúc nào|mấy giờ|tổng|nhật ký|đã tiêm|chưa tiêm|sắp tới|tới hạn|đến hạn|hiện tại|bây giờ|có tăng|tăng cân)/i;
+// Chỉ cần nhắc tới chủ đề của bé là ép đọc app (tool chỉ đọc, không có rủi ro ghi).
+// Trước đây cần thêm từ hỏi thời gian, nên câu kiểu "app update cử bú mà bot không có thông tin" bị lọt.
 function isBabyDataQuestion(text = '') {
-  return isEnabled() && DATA_SUBJECT.test(text) && DATA_ASK.test(text);
+  return isEnabled() && DATA_SUBJECT.test(text);
 }
 
 module.exports = { isEnabled, fetchAppData, getBabyReport, isBabyDataQuestion, parseLooseDate, computeNextFeed, vnTime, vnDayKey };
