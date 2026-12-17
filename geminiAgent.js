@@ -455,7 +455,11 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
   // Thử lần lượt từng mô hình trong MODEL_CHAIN, luôn bắt đầu lại từ mô hình chính.
   // Khi chuyển mô hình thì mang theo nguyên lịch sử hội thoại để bot không bị "mất trí nhớ".
   // Câu hỏi sức khỏe (không kèm ảnh): ép lượt đầu BẮT BUỘC gọi searchMedicalSources để có tài liệu chuẩn, chống "chém gió"
-  const forceMedicalLookup = !imageBase64 && !isAcknowledgement && webTools.isMedicalQuestion(gateText);
+  // Câu hỏi chỉ về số liệu của bé (bú, ngủ, tã...) KHÔNG ép tra y khoa: chỉ cần đọc app.
+  // Nhưng nếu hỏi chuẩn/khuyến nghị/bình thường/có sao... thì vẫn phải tra nguồn đúng.
+  const BABY_GUIDELINE_ASK = /(chuẩn|khuyến nghị|khuyen nghi|bình thường|đủ|nên|có sao|bao nhiêu là|có bị|an toàn|sốt|bệnh|triệu chứng|nguy hiểm)/i;
+  const isBabyDataOnly = babyApp.isBabyDataQuestion(gateText) && !BABY_GUIDELINE_ASK.test(gateText);
+  const forceMedicalLookup = !imageBase64 && !isAcknowledgement && !isBabyDataOnly && webTools.isMedicalQuestion(gateText);
   // Câu hỏi về số liệu đã ghi của bé: ép tra app chăm sóc bé (có thể kèm tra y khoa nếu cũng là câu sức khỏe)
   const forceBabyData = !imageBase64 && !isAcknowledgement && babyApp.isBabyDataQuestion(gateText);
   const forcedTools = [...(forceBabyData ? ['getBabyData'] : []), ...(forceMedicalLookup ? ['searchMedicalSources'] : [])];
