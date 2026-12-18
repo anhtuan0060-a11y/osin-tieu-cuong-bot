@@ -214,4 +214,10 @@ function startDailyReport(api) {
   console.log(`📋 [Báo cáo sáng] Đã bật: gửi lúc ${SEND_FROM_HOUR}h (VN) mỗi ngày.`);
 }
 
-module.exports = { startDailyReport, buildReport, check };
+// Dùng cho lệnh /baocao: tải lại dữ liệu mới nhất rồi dựng báo cáo ngay
+async function buildReportNow() {
+  const data = await babyApp.fetchAppData(true);
+  return buildReport(data);
+}
+
+module.exports = { startDailyReport, buildReport, buildReportNow, check };

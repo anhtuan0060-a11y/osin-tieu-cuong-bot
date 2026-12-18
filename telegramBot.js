@@ -352,6 +352,22 @@ bot.command(['reset', 'new'], async (ctx) => {
   await ctx.reply('🧹 Dạ, Tiểu Cường đã dọn dẹp sạch cuộc trò chuyện ngắn hạn cũ! Nhưng các kiến thức trong **Sổ tay vĩnh viễn** thì em vẫn nhớ 100% nha Sếp. Sếp muốn bảo em làm gì tiếp theo đây ạ? 🤩');
 });
 
+// 9.0 Lệnh /baocao: gửi ngay báo cáo sức khỏe bé (cùng nội dung báo cáo sáng 6h)
+bot.command('baocao', async (ctx) => {
+  if (!babyApp.isEnabled()) {
+    await ctx.reply('⚠️ Chưa nối app chăm sóc bé nên chưa có số liệu để báo cáo.');
+    return;
+  }
+  try {
+    await ctx.reply('⏳ Em đang tổng hợp số liệu, Ba Mẹ đợi em chút nhé...');
+    const text = await dailyReport.buildReportNow();
+    await ctx.reply(text);
+  } catch (e) {
+    console.warn('⚠️ [/baocao] Lỗi:', e.message);
+    await ctx.reply('⚠️ Em chưa đọc được số liệu từ app, Ba Mẹ thử lại sau nhé.');
+  }
+});
+
 // 9.1 Lệnh /nhacbu: bật/tắt tự nhắc khi tới cữ bú tiếp theo (giờ dự kiến lấy từ app chăm sóc bé)
 bot.command('nhacbu', async (ctx) => {
   const arg = (ctx.match || '').trim().toLowerCase();
@@ -395,6 +411,7 @@ bot.command('help', async (ctx) => {
    • Cứ hỏi đáp tự nhiên, bot tự nhớ ngữ cảnh và áp dụng quy tắc đã học.
    • Hỏi số liệu thật trong app: "hôm nay bé bú bao nhiêu", "mũi tiêm nào sắp tới"...
    • Tự nhắc khi tới cữ bú (giờ dự kiến theo app): \`/nhacbu bat\` / \`/nhacbu tat\`
+   • Báo cáo sức khỏe bé ngay (số cữ, lượng sữa, tăng cân theo tuổi): \`/baocao\`
 
 Chúc Ba Mẹ có những trải nghiệm thật tuyệt vời! 🚀`;
   await ctx.reply(helpText, { parse_mode: 'Markdown' });
