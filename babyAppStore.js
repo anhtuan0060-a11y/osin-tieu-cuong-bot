@@ -261,4 +261,4 @@ function isBabyDataQuestion(text = '') {
   return isEnabled() && DATA_SUBJECT.test(text);
 }
 
-module.exports = { isEnabled, fetchAppData, getBabyReport, isBabyDataQuestion, parseLooseDate, computeNextFeed, vnTime, vnDayKey };
+module.exports = { isEnabled, fetchAppData, getBabyReport, isBabyDataQuestion, parseLooseDate, computeNextFeed, vnTime, vnDayKey, ageText };

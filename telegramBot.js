@@ -8,6 +8,7 @@ const historyStore = require('./historyStore');
 const { extractQuotedMessage } = require('./quoteReader');
 const babyApp = require('./babyAppStore');
 const feedReminder = require('./feedReminder');
+const dailyReport = require('./dailyReport');
 const { ai, askGeminiAgent, getOrCreateChatSession, resetChatSession, resetAllChatSessions } = require('./geminiAgent');
 
 // Đường dẫn file lưu danh bạ các nhóm Telegram mà bot đang tham gia
@@ -751,6 +752,7 @@ async function startBot(maxRetries = 10, retryDelayMs = 4000) {
         onStart: (botInfo) => {
           console.log(`✅ [Telegram Bot] @${botInfo.username} đã kết nối thành công 24/7!`);
           feedReminder.startFeedReminder(bot.api);
+          dailyReport.startDailyReport(bot.api);
         }
       });
       break; // Bot dừng bình thường nếu có lệnh ngắt
