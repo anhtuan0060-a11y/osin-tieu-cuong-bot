@@ -5,6 +5,7 @@ const historyStore = require('./historyStore');
 const memoryStore = require('./memoryStore');
 const webTools = require('./webSearch');
 const babyApp = require('./babyAppStore');
+const productImages = require('./productImages');
 
 const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
 const PRIMARY_MODEL = 'gemini-flash-lite-latest';
@@ -42,6 +43,20 @@ const agentToolDeclarations = [
         }
       },
       required: ['query']
+    }
+  },
+  {
+    name: 'sendProductImages',
+    description: 'Tìm ảnh THẬT của một sản phẩm trên mạng và gửi thẳng vào cuộc trò chuyện Telegram. BẮT BUỘC gọi khi người dùng xin hình, xin ảnh, muốn xem sản phẩm trông thế nào. Không được tả bao bì bằng lời thay cho ảnh.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        productName: {
+          type: Type.STRING,
+          description: 'Tên MỘT sản phẩm cụ thể, đủ hãng, tên, hàm lượng hoặc mã nếu biết. Người dùng không nêu tên thì lấy sản phẩm đang nói trong hội thoại.'
+        }
+      },
+      required: ['productName']
     }
   },
   {
@@ -146,6 +161,45 @@ const agentToolDeclarations = [
   }
 ];
 
+// Nhìn từng ảnh để loại ảnh sai sản phẩm (logo, banner, hãng khác). Lỗi mọi mô hình thì ném lỗi, không gửi ảnh chưa kiểm
+async function verifyProductImages(productName, candidates) {
+  const parts = [{
+    text: `Sản phẩm cần tìm: "${productName}". Dưới đây là ${candidates.length} ảnh, đánh số từ 0. Với mỗi ảnh, cho biết match = true CHỈ KHI ảnh chụp rõ đúng sản phẩm đó (đúng hãng nếu tên có nêu hãng, đúng loại); logo, banner, ảnh người, nguyên liệu, sản phẩm khác thì false. label = tên hãng và tên sản phẩm đọc được trên bao bì, không đoán thêm.`
+  }];
+  candidates.forEach((c, i) => {
+    parts.push({ text: `Ảnh ${i}:` }, { inlineData: { data: c.buffer.toString('base64'), mimeType: c.mimeType } });
+  });
+  let lastErr;
+  for (const model of MODEL_CHAIN) {
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts }],
+        config: {
+          abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: { index: { type: Type.INTEGER }, match: { type: Type.BOOLEAN }, label: { type: Type.STRING } },
+              required: ['index', 'match', 'label']
+            }
+          }
+        }
+      });
+      const seen = new Set();
+      return JSON.parse(res.text)
+        .filter(v => v.match && candidates[v.index] && !seen.has(v.index) && seen.add(v.index))
+        .map(v => ({ ...candidates[v.index], label: v.label || candidates[v.index].title }));
+    } catch (err) {
+      lastErr = err;
+      console.warn(`⚠️ [Kiểm ảnh] ${model} lỗi: ${String(err.message || '').slice(0, 100)}`);
+    }
+  }
+  throw lastErr;
+}
+
 // Hàm thực thi các Tools
 async function executeToolCall(toolName, args, telegramContext = null) {
   console.log(`🛠️ [Agent ToolCall] Thực thi: ${toolName}(${JSON.stringify(args)})`);
@@ -184,6 +238,21 @@ async function executeToolCall(toolName, args, telegramContext = null) {
           status: 'empty',
           message: 'Không tìm thấy kết quả nào (công cụ tìm kiếm có thể đang tạm bị chặn). KHÔNG gọi lại searchInternet thêm nữa trong lượt này.',
           instruction: 'Trả lời bằng kiến thức chung nhưng KHÔNG được đưa con số cụ thể (giá tiền, thời lượng pin, thông số kỹ thuật) như thể đã kiểm chứng. Nếu buộc phải nêu thì ghi rõ "ước lượng, chưa kiểm chứng được lúc này" và gợi ý người dùng hỏi lại sau ít phút để em tra giá/thông số thật.'
+        };
+      }
+
+      case 'sendProductImages': {
+        const noImage = 'Nói thật là chưa tìm được ảnh đúng sản phẩm. KHÔNG tả bao bì bằng lời, KHÔNG nói là đã gửi hình.';
+        if (!telegramContext) return { status: 'failed', message: noImage };
+        const candidates = await productImages.findProductImages(args.productName);
+        const matched = candidates.length ? (await verifyProductImages(args.productName, candidates)).slice(0, 2) : [];
+        console.log(`🖼️ [Kiểm ảnh] ${matched.length}/${candidates.length} ảnh đúng "${args.productName}".`);
+        if (matched.length === 0) return { status: 'empty', message: noImage };
+        telegramContext.outgoingImages = [...(telegramContext.outgoingImages || []), ...matched].slice(0, 4);
+        return {
+          status: 'success',
+          images: matched.map(m => ({ label: m.label, pageTitle: m.title, url: m.pageUrl })),
+          instruction: 'Hệ thống TỰ gửi các ảnh này ngay sau câu trả lời của bạn. Trả lời ngắn: tên sản phẩm theo label, link trang nguồn. KHÔNG tả bao bì, KHÔNG khẳng định hàng chính hãng nếu chưa kiểm chứng. Nếu là thuốc hoặc thực phẩm bổ sung cho mẹ hay bé: nhắc hỏi bác sĩ hoặc dược sĩ trước khi dùng.'
         };
       }
 
@@ -462,11 +531,14 @@ async function askGeminiAgent(sessionKey, displayName, userPrompt, imageBase64 =
   const forceMedicalLookup = !imageBase64 && !isAcknowledgement && !isBabyDataOnly && webTools.isMedicalQuestion(gateText);
   // Câu hỏi về số liệu đã ghi của bé: ép tra app chăm sóc bé (có thể kèm tra y khoa nếu cũng là câu sức khỏe)
   const forceBabyData = !imageBase64 && !isAcknowledgement && babyApp.isBabyDataQuestion(gateText);
-  const forcedTools = [...(forceBabyData ? ['getBabyData'] : []), ...(forceMedicalLookup ? ['searchMedicalSources'] : [])];
+  // Xin xem hình sản phẩm: ép tìm và gửi ảnh thật, không để bot tả bao bì bằng lời
+  const forceImages = !imageBase64 && !!telegramContext && productImages.isImageRequest(spokenText);
+  const forcedTools = forceImages ? ['sendProductImages'] : [...(forceBabyData ? ['getBabyData'] : []), ...(forceMedicalLookup ? ['searchMedicalSources'] : [])];
   const firstTurnConfig = forcedTools.length
     ? { toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: forcedTools } } }
     : {};
   if (forceMedicalLookup) console.log('🩺 [Medical Gate] Câu hỏi sức khỏe: bắt buộc tra nguồn y khoa uy tín trước khi trả lời.');
+  if (forceImages) console.log('🖼️ [Image Gate] Người dùng xin hình: bắt buộc tìm ảnh thật.');
   if (forceBabyData) console.log('👶 [Baby Data Gate] Câu hỏi về số liệu của bé: bắt buộc đọc app chăm sóc bé.');
 
   let currentResponse;

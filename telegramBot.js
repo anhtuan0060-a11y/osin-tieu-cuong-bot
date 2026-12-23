@@ -9,6 +9,7 @@ const { extractQuotedMessage } = require('./quoteReader');
 const babyApp = require('./babyAppStore');
 const feedReminder = require('./feedReminder');
 const dailyReport = require('./dailyReport');
+const { toTelegramHtml, toPlainText } = require('./telegramFormat');
 const { ai, askGeminiAgent, getOrCreateChatSession, resetChatSession, resetAllChatSessions } = require('./geminiAgent');
 
 // Đường dẫn file lưu danh bạ các nhóm Telegram mà bot đang tham gia
@@ -159,11 +160,31 @@ async function sendLongMessage(ctx, text) {
 
   for (const chunk of chunks) {
     try {
-      await ctx.reply(chunk, { parse_mode: 'Markdown' });
+      await ctx.reply(toTelegramHtml(chunk), { parse_mode: 'HTML' });
     } catch (err) {
-      console.warn('⚠️ Lỗi format Markdown, gửi lại bằng text thuần:', err.message);
-      await ctx.reply(chunk);
+      console.warn('⚠️ Lỗi định dạng HTML, gửi lại bằng text thuần:', err.message);
+      await ctx.reply(toPlainText(chunk));
     }
+  }
+}
+
+// Gửi các ảnh sản phẩm mà công cụ sendProductImages đã tìm được trong lượt này
+async function sendProductPhotos(ctx, images = []) {
+  let sent = 0;
+  for (const img of images) {
+    try {
+      const ext = img.mimeType.split('/')[1];
+      await ctx.replyWithPhoto(new InputFile(img.buffer, `san-pham.${ext}`), {
+        caption: toTelegramHtml(`${img.label.slice(0, 300)}\n[Xem trang nguồn](${img.pageUrl})`),
+        parse_mode: 'HTML'
+      });
+      sent++;
+    } catch (err) {
+      console.warn('⚠️ Không gửi được ảnh sản phẩm:', err.message);
+    }
+  }
+  if (images.length > 0 && sent === 0) {
+    await ctx.reply('Dạ em tìm được hình nhưng gửi lên Telegram bị lỗi, mình nhắn lại giúp em nhé! 🙏').catch(() => {});
   }
 }
 
@@ -546,6 +567,7 @@ bot.on(':photo', async (ctx) => {
     historyStore.appendChatTurn(sessionKey, 'model', replyText);
 
     await sendLongMessage(ctx, replyText);
+    await sendProductPhotos(ctx, telegramContext.outgoingImages);
 
   } catch (err) {
     clearInterval(typingInterval);
@@ -716,6 +738,7 @@ bot.on('message:text', async (ctx) => {
 
     console.log(`✅ Agent phản hồi thành công (${replyText.length} ký tự). Đang gửi về Telegram...`);
     await sendLongMessage(ctx, replyText);
+    await sendProductPhotos(ctx, telegramContext.outgoingImages);
     console.log(`📤 Đã gửi tin nhắn cho Sếp thành công!`);
 
   } catch (err) {
